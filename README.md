@@ -13,17 +13,16 @@
 | **三星 2K/1080P 120Hz OLED** | ✅ 正常 | 移植 `panel-l11a-38-0a-0a-dsc-cmd`；修复 `DSI_PHY_LCPAT=0x55`、首帧 `EVENT_STREAM_EOF` 预置（消除开机白屏与 1 FPS 动画）、L11A 切频 `EVENT_TE` 守卫（消除 60↔120Hz 顶行白线）及 `mtk_drm_crtc_mode_check` HWC 分辨率索引兼容（消除 1080P 息屏/AOD 雪花闪屏） |
 | **背景模糊 / 色彩 / DC 调光** | ✅ 正常 | `mtk_drm_plane.c` 补回透明通道属性修复控制中心模糊变黑；桥接 5.10 联发科 PQ DRM IOCTL 与双管线 CCORR 路由，恢复色彩模式/自定义色温/原彩显示且消除 PQ 服务崩溃；恢复 L11A 低亮度 DC CRC 回调 |
 | **触控与侧边指纹** | ✅ 正常 | 移植 `L11a_fts_spi` 与 `xiaomi_touch`（双击亮屏正常）；适配 `gf_spi_tee` / `fpc1022_tee` + TEEI `CPU 7` 大核绑定与 1 MB 共享内存，**完整录入 15 秒，亮屏解锁 ~65 ms** |
-| **四摄相机与手电筒** | ✅ 基本正常 | 移植 K50 四摄（`imx582`/`s5k4h7`/`gc02m1`/`imx596`）、5 份 EEPROM、`wl2868c`、`mtk-vmm-regulator`、CCU/CCD、HCP/IPESYS/IMGSYS ISP7.1、`mt6895-camera`、`dw9800v` 与 `ktd2687` 闪光灯；主摄/超广角/前置拍照录像与手电筒均正常（主摄 PDAF EEPROM 1500B 对焦修复合入测试中） |
+| **四摄相机与手电筒** | ✅ 正常 | 移植 K50 四摄（`imx582`/`s5k4h7`/`gc02m1`/`imx596`）、5 份 EEPROM、`wl2868c`、`mtk-vmm-regulator`、CCU/CCD、HCP/IPESYS/IMGSYS ISP7.1、`mt6895-camera`、`dw9800v` 与 `ktd2687` 闪光灯；修复 IMX582 PDAF EEPROM `496+gap2+1004=1500 B` 布局（消除 `InitPD fail`），主摄/超广角/前置拍照录像、自动对焦与手电筒全正常 |
 | **硬件视频编解码** | ✅ 正常 | 移植 MT6895 5.10 V4L2 `mtk-vcodec-mt6895`（`/dev/video0` dec、`/dev/video1` enc，含 4K H.264/HEVC level 提升）并对齐 `&vcp` 邮箱槽位，硬解播放与录像编码流畅 |
 | **Wi-Fi / 蓝牙 / 小米互传 / 5G / GPS / NFC** | ✅ 正常 | 切换 K50 `b_t` 固件 flavor，修复 P2P 扫描上报竞态，**小米互传大文件收发正常**；5G 基带、个人热点、蓝牙、GPS 搜星定位与 NFC 全正常 |
 | **双向 USB / 充电 / 温控 / 休眠** | ✅ 正常 | 修复 `ssusb` 角色与 `mtu3_stop`（**拔线秒断、插线 0.22 ms 秒连 ADB**）、USB MTP 大文件传输截断；恢复充电图标/双电荷泵/电量计/`mi_thermal_interface`；修复 UFS 休眠 SMC 与供电，解决息屏待机 `ATF_CRASH` |
 | **音频 / 马达 / 传感器** | ✅ 正常 | 恢复双 `tfa9874` 外放、杜比全景声与听筒/录音 `VAUD18` LDO；修复 `aw86927` 线性马达 VBAT 补偿；对齐 SCP 5.10 邮箱与 `elliptic.ko` 超声接近传感器 |
 
-### 🔧 进行中 / 已知问题
+### 🔧 剩余边缘已知问题
 
 | 模块 / 问题 | 当前状态 | 已知根因与计划 |
 |---|---|---|
-| **主摄自动对焦（PDAF）** | 🔧 修复构建中 | 已实锤 `xiaomi_cam_cal_config.c` 读偏 IMX582 PDAF EEPROM（误读 2600 B 而非原厂 1500 B 导致 `InitPD fail`），`Phase B Fix1`（`commit b3aee56b`）已恢复原厂 `496 + gap 2 + 1004 = 1500 B` 分段，CI 构建验证中 |
 | **设置页人脸录入卡死** | ❌ 用户态兼容 | 非相机驱动问题；前摄可正常打开，但 `Biometric.apk!libstfaceunlockocl.so` 内置预编译 OpenCL 算子在 Mali r54p1 下 `clCreateKernel` 返回 `-45` 引发崩溃；待通过独立 KSU 模块替换兼容 r54p1 的官方 `Biometric.apk` 解决 |
 | **外围相机接口（AIE / CCU）** | ⏳ 待补齐 | `mtk_aie.ko`（硬件 FDVT `/dev/media3`）与 HAL CCU `errno(2)` 待后续独立补齐 |
 | **设置页内核版本显示** | ⏳ 下版 GKI | `/proc/version` 含两对嵌套 URL 括号导致 MIUI 设置正则不匹配显示 `Unavailable`，下次重编 GKI `Image` 时一并清理 |
