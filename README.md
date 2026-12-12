@@ -16,7 +16,7 @@
 | **四摄相机与手电筒** | ✅ 正常 | 移植 K50 四摄（`imx582`/`s5k4h7`/`gc02m1`/`imx596`）、5 份 EEPROM、`wl2868c`、`mtk-vmm-regulator`、CCU/CCD、HCP/IPESYS/IMGSYS ISP7.1、`mt6895-camera`、`dw9800v` 与 `ktd2687` 闪光灯；修复 IMX582 PDAF EEPROM `496+gap2+1004=1500 B` 布局（消除 `InitPD fail`），主摄/超广角/前置拍照录像、自动对焦与手电筒全正常 |
 | **硬件视频编解码** | ✅ 正常 | 移植 MT6895 5.10 V4L2 `mtk-vcodec-mt6895`（`/dev/video0` dec、`/dev/video1` enc，含 4K H.264/HEVC level 提升）并对齐 `&vcp` 邮箱槽位，硬解播放与录像编码流畅 |
 | **Wi-Fi / 蓝牙 / 小米互传 / 5G / GPS / NFC** | ✅ 正常 | 切换 K50 `b_t` 固件 flavor，修复 P2P 扫描上报竞态，**小米互传大文件收发正常**；5G 基带、个人热点、蓝牙、GPS 搜星定位与 NFC 全正常 |
-| **双向 USB / 充电 / 温控 / 休眠** | ✅ 正常 | 修复 `ssusb` 角色与 `mtu3_stop`（**拔线秒断、插线 0.22 ms 秒连 ADB**）、USB MTP 大文件传输截断；恢复充电图标/双电荷泵/电量计/`mi_thermal_interface`；修复 UFS 休眠 SMC 与供电，解决息屏待机 `ATF_CRASH` |
+| **双向 USB / 67W 快充 / 温控 / 休眠** | ✅ 正常 | 修复 `ssusb` 角色与 `mtu3_stop`（**拔线秒断、插线 0.22 ms 秒连 ADB**）、USB MTP 大文件传输截断；修复 `pd_cp_manager` 延迟绑定与加载顺序，**67W MAX 快充、双电荷泵与充电图标全正常**；恢复 `mi_thermal_interface`；修复 UFS 休眠 SMC 与 CCU/IMGSYS 电源释放配对 |
 | **音频 / 马达 / 传感器** | ✅ 正常 | 恢复双 `tfa9874` 外放、杜比全景声与听筒/录音 `VAUD18` LDO；修复 `aw86927` 线性马达 VBAT 补偿；对齐 SCP 5.10 邮箱与 `elliptic.ko` 超声接近传感器 |
 
 ### 🔧 剩余边缘已知问题
