@@ -1,7 +1,7 @@
-# Redmi K50 (`rubens` / MT6895) Linux 6.12.58 GKI 内核移植
+# Aurora 6.12 内核｜Redmi K50 (`rubens` / MT6895) Linux 6.12.58 GKI 移植
 
-> 更新日期：2026-12-07｜基于上游 [`BkaNeko/xaga-6.12-kernel`](https://github.com/BkaNeko/xaga-6.12-kernel)（官方 ACK `android16-6.12-2025-12_r1` / Linux **6.12.58** / KMI 6）
-> 实机验证环境：Redmi K50（`rubens` / `22041211AC` / MT6895）、HyperOS 2（`OS2.0.208.0.VNNCNXM` Android 15）、`SELinux Enforcing`、内核版本 `6.12.58-android15-6-Snow-g67fe3c9df146-4k+`、模块覆盖率 **219 / 219（100%）**
+> 更新日期：2026-12-13｜基于官方 ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / KMI 6）与上游 [`BkaNeko/xaga-6.12-kernel`](https://github.com/BkaNeko/xaga-6.12-kernel)
+> 实机验证环境：Redmi K50（`rubens` / `22041211AC` / MT6895）、HyperOS 2（`OS2.0.208.0.VNNCNXM` Android 15）、`SELinux Enforcing`、内核版本 `6.12.58-android15-6-Aurora-DEV1-snow-4k`、模块覆盖率 **270 / 270（100%，0 ELF 审计错误）**
 
 ## 实机功能状态总览
 
@@ -9,29 +9,24 @@
 
 | 模块 / 功能 | 状态 | 关键修复说明 |
 |---|---|---|
-| **冷启动进桌面** | ✅ 正常 | `sys.boot_completed=1`，`SELinux Enforcing`；`uname` 改为 `-android15-` 修复 Android 15 `libvintf` 软重启；升级 KernelSU Manager (`32750`) 实现冷启动自动挂载 Mali r54p1（vk1.3） |
-| **三星 2K 120Hz OLED 显示** | ✅ 正常 | 移植 `panel-l11a-38-0a-0a-dsc-cmd`；修复 `mtk_dsi.c` `DSI_PHY_LCPAT = 0x55`（消除紫白雪花/竖缝/半屏黑）、LK handoff `EXT_TE_EN` 与 `mtk_disp_dsc.c` 参数对齐；`mtk-scpsys-mt6895` 前置加载保障 `/dev/dri/card0` 稳定就绪 |
-| **背景模糊 / 半透明遮罩** | ✅ 正常 | 在 `mtk_drm_plane.c` 补回 5.10 兼容属性 `PLANE_PROP_ALPHA_CON` / `PLANE_PROP_PLANE_ALPHA` 并映射至标准 `plane->alpha`，修复控制中心模糊与弹窗变纯黑 |
-| **触控（ST FTS SPI）** | ✅ 正常 | 移植 `L11a_fts_spi`（`fts_touch_spi.ko`）与 `xiaomi_touch.ko` 至 6.12 |
-| **GPU（Mali-G610 MC6）** | ✅ 正常 | Mali r54p1（OpenGL ES 3.2 / Vulkan 1.3）通过 KernelSU `post-fs-data` overlay 自动挂载 |
-| **外放声音 / ADSP** | ✅ 正常 | `adsp_driver_v2.c` 补充 deferred-probe 顺序保证与自动触发 `adsp_system_bootup()`，配合 `scpsys` 前置加载正常生成 `/dev/adsp*`，`audioserver` 与双 `tfa9874` 正常工作 |
-| **音量上下键 & 电源键** | ✅ 正常 | 补入 `mtk-kpd.ko`（`1c00e000.kp`）修复音量下键失效 |
-| **Wi-Fi / 个人热点** | ✅ 正常 | 修复 `wlan/adaptor/Makefile`、`wlan/core/gen4m/Makefile` 路径及 `vendor-symbols.py` 排除 MT6895 不用的 `connac3x/1x` 符号冲突，219/219 出齐 `wmt_chrdev_wifi_connac2.ko` + `wlan_drv_gen4m_6895.ko`；`conninfra` `mt6895_pmic.c` 补齐 NULL regulator 保护 |
-| **蓝牙 / 基带 / GPS** | ✅ 正常 | 随 `conninfra`、`bt_drv_6895` 与 `scpsys` 前置加载一并恢复正常 |
-| **NFC** | ✅ 正常 | 系统开关可正常打开 |
-| **线性马达震动** | ✅ 正常 | 已恢复正常力度与线性触感 |
-| **KernelSU LKM** | ✅ 正常 | 配套外置 `kernelsu.ko`（`32748`）+ Manager `32750` 工作正常 |
+| **冷启动与系统底座** | ✅ 正常 | `sys.boot_completed=1`，`SELinux Enforcing`；KernelSU 3.3.1 (`UAPI 7`) 冷启动自动挂载 Mali r54p1（Vulkan 1.3）；内置 `mtk-wdt` `reboot-mode` 修复 **`adb reboot bootloader / recovery`**；补齐 **`mtk-socinfo.ko`** 恢复 `/sys/devices/soc0`（DevCheck 正常识别 MediaTek） |
+| **三星 2K/1080P 120Hz OLED** | ✅ 正常 | 移植 `panel-l11a-38-0a-0a-dsc-cmd`；修复 `DSI_PHY_LCPAT=0x55`、首帧 `EVENT_STREAM_EOF` 预置（消除开机白屏与 1 FPS 动画）、L11A 切频 `EVENT_TE` 守卫（消除 60↔120Hz 顶行白线）及 `mtk_drm_crtc_mode_check` HWC 分辨率索引兼容（消除 1080P 息屏/AOD 雪花闪屏） |
+| **背景模糊 / 色彩 / DC 调光** | ✅ 正常 | `mtk_drm_plane.c` 补回透明通道属性修复控制中心模糊变黑；桥接 5.10 联发科 PQ DRM IOCTL 与双管线 CCORR 路由，恢复色彩模式/自定义色温/原彩显示且消除 PQ 服务崩溃；恢复 L11A 低亮度 DC CRC 回调 |
+| **触控与侧边指纹** | ✅ 正常 | 移植 `L11a_fts_spi` 与 `xiaomi_touch`（双击亮屏正常）；适配 `gf_spi_tee` / `fpc1022_tee` + TEEI `CPU 7` 大核绑定与 1 MB 共享内存，**完整录入 15 秒，亮屏解锁 ~65 ms** |
+| **四摄相机与手电筒** | ✅ 基本正常 | 移植 K50 四摄（`imx582`/`s5k4h7`/`gc02m1`/`imx596`）、5 份 EEPROM、`wl2868c`、`mtk-vmm-regulator`、CCU/CCD、HCP/IPESYS/IMGSYS ISP7.1、`mt6895-camera`、`dw9800v` 与 `ktd2687` 闪光灯；主摄/超广角/前置拍照录像与手电筒均正常（主摄 PDAF EEPROM 1500B 对焦修复合入测试中） |
+| **硬件视频编解码** | ✅ 正常 | 移植 MT6895 5.10 V4L2 `mtk-vcodec-mt6895`（`/dev/video0` dec、`/dev/video1` enc，含 4K H.264/HEVC level 提升）并对齐 `&vcp` 邮箱槽位，硬解播放与录像编码流畅 |
+| **Wi-Fi / 蓝牙 / 小米互传 / 5G / GPS / NFC** | ✅ 正常 | 切换 K50 `b_t` 固件 flavor，修复 P2P 扫描上报竞态，**小米互传大文件收发正常**；5G 基带、个人热点、蓝牙、GPS 搜星定位与 NFC 全正常 |
+| **双向 USB / 充电 / 温控 / 休眠** | ✅ 正常 | 修复 `ssusb` 角色与 `mtu3_stop`（**拔线秒断、插线 0.22 ms 秒连 ADB**）、USB MTP 大文件传输截断；恢复充电图标/双电荷泵/电量计/`mi_thermal_interface`；修复 UFS 休眠 SMC 与供电，解决息屏待机 `ATF_CRASH` |
+| **音频 / 马达 / 传感器** | ✅ 正常 | 恢复双 `tfa9874` 外放、杜比全景声与听筒/录音 `VAUD18` LDO；修复 `aw86927` 线性马达 VBAT 补偿；对齐 SCP 5.10 邮箱与 `elliptic.ko` 超声接近传感器 |
 
-### ❌ 尚未修复 / 已知问题
+### 🔧 进行中 / 已知问题
 
-| 模块 / 问题 | 当前状态 | 已知线索 / 待办方向 |
+| 模块 / 问题 | 当前状态 | 已知根因与计划 |
 |---|---|---|
-| **充电图标 / 电池状态** | ❌ 未修复 | 插电不显示充电图标（日志见 `[XMCHG_NFG1000B] failed to get batt_psy`，待排查 `mt6375_charger` / 双 `sc8551` / `bq28z610` `batt_psy` 链路） |
-| **屏幕色彩模式** | ❌ 未修复 | 原色 / 生动 / 鲜艳三档切换无效（6.12 移除了 5.10 的 26 个联发科 PQ DRM IOCTL，需在 `mediatek-drm` 做兼容桥接） |
-| **指纹** | ❌ 未修复 | 不可用（待排查 `gf_spi_tee.ko` / `spi3.0` 驱动与加载清单） |
-| **相机** | ❌ 未修复 | 不可用（仓库已含 `vendor/mediatek/kernel_modules/mtkcam`，待适配 K50 四摄 `imx582`/`imx596`/`s5k4h7`/`gc02m1` 及 `dw9800v`/`wl2868c`/`fan53870`） |
-| **ADB 重启进 Fastboot** | ❌ 未修复 | 6.12 下执行 `adb reboot bootloader` 无法进入 Fastboot，目前只能通过物理按键（电源 + 音量下）进入 |
-| **传感器** | ❓ 待测 | 尚未逐项实测 |
+| **主摄自动对焦（PDAF）** | 🔧 修复构建中 | 已实锤 `xiaomi_cam_cal_config.c` 读偏 IMX582 PDAF EEPROM（误读 2600 B 而非原厂 1500 B 导致 `InitPD fail`），`Phase B Fix1`（`commit b3aee56b`）已恢复原厂 `496 + gap 2 + 1004 = 1500 B` 分段，CI 构建验证中 |
+| **设置页人脸录入卡死** | ❌ 用户态兼容 | 非相机驱动问题；前摄可正常打开，但 `Biometric.apk!libstfaceunlockocl.so` 内置预编译 OpenCL 算子在 Mali r54p1 下 `clCreateKernel` 返回 `-45` 引发崩溃；待通过独立 KSU 模块替换兼容 r54p1 的官方 `Biometric.apk` 解决 |
+| **外围相机接口（AIE / CCU）** | ⏳ 待补齐 | `mtk_aie.ko`（硬件 FDVT `/dev/media3`）与 HAL CCU `errno(2)` 待后续独立补齐 |
+| **设置页内核版本显示** | ⏳ 下版 GKI | `/proc/version` 含两对嵌套 URL 括号导致 MIUI 设置正则不匹配显示 `Unavailable`，下次重编 GKI `Image` 时一并清理 |
 
 ---
 
