@@ -128,7 +128,6 @@ irq-dbg.ko
 spi-mt65xx.ko
 p73.ko
 panel-l11a-38-0a-0a-dsc-cmd.ko
-pd_cp_manager.ko
 extdev_io_class.ko
 rt5133-regulator.ko
 rtc-mt6685.ko
@@ -228,6 +227,7 @@ snd-soc-tfa98xx.ko
 mt6895-mt6368.ko
 mt6375-battery.ko
 mtk_battery_manager.ko
+pd_cp_manager.ko
 tcpci_late_sync.ko
 soc_temp_lvts.ko
 board_temp.ko

@@ -128,7 +128,7 @@ static long mtk_ccu_ioctl(struct file *flip, unsigned int cmd,
 {
 	int ret = 0;
 	int log_idx;
-	uint32_t log_level[3] = {0};
+	uint32_t log_level[2] = {0};
 	struct mtk_ccu_buffer log_info = {0};
 	struct mtk_ccu *ccu = flip->private_data;
 
@@ -143,7 +143,8 @@ static long mtk_ccu_ioctl(struct file *flip, unsigned int cmd,
 		}
 		ccu->log_level = log_level[0];
 		ccu->log_taglevel = log_level[1];
-		ccu->bin_check = log_level[2];
+		/* RUBENS-PORT: stock 5.10 CCU ioctl reads 8 bytes and keeps bin_check=0 */
+		ccu->bin_check = 0;
 
 		break;
 	}

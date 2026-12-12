@@ -137,6 +137,8 @@ static int mtk_imgsys_power_ctrl_ccu(struct mtk_imgsys_dev *imgsys_dev, int on_o
 out:
 	return ret;
 }
+extern int mtk_ispdvfs_regulator_disable(struct regulator *reg);
+
 static void module_uninit(struct kref *kref)
 {
 	struct mtk_imgsys_dev *imgsys_dev;
@@ -150,12 +152,13 @@ static void module_uninit(struct kref *kref)
 		if (imgsys_dev->modules[i].uninit)
 			imgsys_dev->modules[i].uninit(imgsys_dev);
 
-	if (IS_ERR_OR_NULL(dvfs_info->reg) || !regulator_is_enabled(dvfs_info->reg)) {
+	if (IS_ERR_OR_NULL(dvfs_info->reg)) {
 		if (imgsys_cmdq_dbg_enable())
 			dev_dbg(dvfs_info->dev,
-				"%s: [ERROR] reg is null or disabled\n", __func__);
+				"%s: [ERROR] reg is null\n", __func__);
 	} else {
-		regulator_disable(dvfs_info->reg);
+		/* RUBENS-PORT: match mtk_imgsys-sys.c VMM outer power_put pairing */
+		mtk_ispdvfs_regulator_disable(dvfs_info->reg);
 	}
 
 	mtk_imgsys_power_ctrl_ccu(imgsys_dev, 0);

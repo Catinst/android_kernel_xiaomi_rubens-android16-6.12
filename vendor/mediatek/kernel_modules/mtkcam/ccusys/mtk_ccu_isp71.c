@@ -910,12 +910,13 @@ static int mtk_ccu_load(struct rproc *rproc, const struct firmware *fw)
 	else
 		writel(CCU_GO_TO_LOAD, ccu->ccu_spare_base + MTK_CCU_SPARE_REG06);
 #ifdef CONFIG_ARM64
+	/* RUBENS-PORT: stock 5.10 ATF expects x2=0 for CCU_SMC_REQ_LOAD */
 	arm_smccc_smc(MTK_SIP_KERNEL_CCU_CONTROL, (u64) CCU_SMC_REQ_LOAD,
-		ccu->bin_check, 0, 0, 0, 0, 0, &res);
+		0, 0, 0, 0, 0, 0, &res);
 #endif
 #ifdef CONFIG_ARM_PSCI
 	arm_smccc_smc(MTK_SIP_KERNEL_CCU_CONTROL, (u32) CCU_SMC_REQ_LOAD,
-		ccu->bin_check, 0, 0, 0, 0, 0, &res);
+		0, 0, 0, 0, 0, 0, &res);
 #endif
 	ret = (int)(res.a0);
 	if (ret != 0) {
