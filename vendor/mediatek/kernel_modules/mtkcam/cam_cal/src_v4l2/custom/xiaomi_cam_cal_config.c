@@ -22,6 +22,7 @@
 #include "cam_cal_config.h"
 #include "cam_cal_list.h"
 #include "eeprom_i2c_common_driver.h"
+#include "../../../imgsensor/src-v4l2/common/rubens-sensor-ids.h"
 
 #define CAM_CAL_LOG_ERR(format, args...) pr_err(PFX "[%s] " format, __func__, ##args)
 #define CAM_CAL_LOG_INF(format, args...) pr_info(PFX "[%s] " format, __func__, ##args)
@@ -368,7 +369,27 @@ unsigned int xiaomi_do_pdaf(struct EEPROM_DRV_FD_DATA *pdata,
     (void) block_size;
 
 #ifdef __XIAOMI_CAMERA__
-	if(WARHOLS5KJN5TELE_SENSOR_ID == pCamCalData->sensorID){
+	if (pCamCalData->sensorID == RUBENSIMX582_SENSOR_ID) {
+		/* RUBENS-PORT: match stock 5.10 camera_eeprom.ko (496 + gap 2 + 1004 = 1500 B) */
+		pCamCalData->PDAF.Size_of_PDAF = 0;
+		read_data_size = read_data(pdata, pCamCalData->sensorID, pCamCalData->deviceID,
+				start_addr, 496, (unsigned char *)&pCamCalData->PDAF.Data[0]);
+		if (read_data_size != 496) {
+			CAM_CAL_LOG_ERR("rubens PDAF block1 read failed: %d\n", read_data_size);
+			show_cmd_error_log(pCamCalData->Command);
+			return err;
+		}
+		read_data_size = read_data(pdata, pCamCalData->sensorID, pCamCalData->deviceID,
+				start_addr + 498, 1004, (unsigned char *)&pCamCalData->PDAF.Data[496]);
+		if (read_data_size != 1004) {
+			CAM_CAL_LOG_ERR("rubens PDAF block2 read failed: %d\n", read_data_size);
+			show_cmd_error_log(pCamCalData->Command);
+			return err;
+		}
+		pCamCalData->PDAF.Size_of_PDAF = 1500;
+		err = CAM_CAL_ERR_NO_ERR;
+		CAM_CAL_LOG_INF("rubens IMX582 PDAF: addr=0x%x size=1500\n", start_addr);
+	} else if(WARHOLS5KJN5TELE_SENSOR_ID == pCamCalData->sensorID){
 		read_data_size = read_data(pdata, pCamCalData->sensorID, pCamCalData->deviceID,
 						start_addr, 496, (unsigned char *)&pCamCalData->PDAF.Data[0]);
 		if (read_data_size > 0) {
