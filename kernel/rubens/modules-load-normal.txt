@@ -276,7 +276,6 @@ mtk_aie.ko
 mtk_cm_ipi.ko
 mtk_cm_mgr.ko
 mtk_cm_mgr_mt6895.ko
-mtk-dvfsrc-devfreq.ko
 mtk-dvfsrc-start.ko
 cpuqos_v3.ko
 powerhal_cpu_ctrl.ko
