@@ -1278,11 +1278,22 @@ tfa98xx_check_ic_rom_version(struct tfa_device *tfa, const unsigned char patchhe
 	if ((lsb_revid != 0xFF) && (checkrev != lsb_revid))
 		return Tfa98xx_Error_Not_Supported;
 
+	checkaddress = (patchheader[1] << 8) + patchheader[2];
+	checkvalue = (patchheader[3] << 16) + (patchheader[4] << 8) + patchheader[5];
+
+	/*
+	 * Xiaomi TFA9874 dummy patch (74 FF FF 00 00 00) uses the stock 5.10
+	 * revision wildcard encoding; do not shift msb_revid=0x00 to 0x0a.
+	 */
+	if (checkrev == 0x74 && lsb_revid == 0x74 &&
+	    checkaddress == 0xFFFF &&
+	    (checkvalue == 0 || checkvalue == 0xFFFFFF))
+		return Tfa98xx_Error_Ok;
+
 	if((msb_revid & 0xF) <= 0x5)
 		msb_revid = msb_revid + 0x0a; 
 		// in case the patch file contains numbers instead of HEX letters ex.: 0 = A, 1 = B 
 	
-	checkaddress = (patchheader[1] << 8) + patchheader[2];
 	checkvalue = (patchheader[3] << 16) + (patchheader[4] << 8) + msb_revid;
 
 	if (checkaddress != 0xFFFF) {

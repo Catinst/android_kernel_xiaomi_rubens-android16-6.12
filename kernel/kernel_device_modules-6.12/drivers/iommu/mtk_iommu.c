@@ -2570,7 +2570,7 @@ int mt6895_apu_iommu_restore(struct device *dev)
 		dev_err(dev, "APU page table restore failed: %#x != %#x\n", actual, ttbr);
 		return -EIO;
 	}
-	dev_info_once(dev, "APU page table after power-on: %#x\n", actual);
+	dev_info(dev, "APU page table after power-on: actual=%#x ttbr=%#x\n", actual, ttbr);
 	return 0;
 }
 EXPORT_SYMBOL_GPL(mt6895_apu_iommu_restore);

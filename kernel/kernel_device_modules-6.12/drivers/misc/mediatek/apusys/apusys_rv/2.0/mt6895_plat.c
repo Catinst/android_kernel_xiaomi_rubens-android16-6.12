@@ -381,6 +381,7 @@ static int mt6895_apu_power_on(struct mtk_apu *apu)
 	/* to force apu top power on synchronously */
 	ret = pm_runtime_get_sync(apu->power_dev);
 	if (ret < 0) {
+		pm_runtime_put_noidle(apu->power_dev);
 		dev_info(dev,
 			 "%s: call to get_sync(power_dev) failed, ret=%d\n",
 			 __func__, ret);
@@ -402,8 +403,10 @@ static int mt6895_apu_power_on(struct mtk_apu *apu)
 				 "%s: %s is disabled. Enable and retry(%d)\n",
 				 __func__,
 				 to_platform_device(apu->apu_iommu0)->name, i);
-		} else if (ret < 0)
+		} else if (ret < 0) {
+			pm_runtime_put_noidle(apu->apu_iommu0);
 			goto iommu_get_error;
+		}
 
 	} while (ret < 0);
 
@@ -421,8 +424,11 @@ static int mt6895_apu_power_on(struct mtk_apu *apu)
 				 __func__,
 				 to_platform_device(apu->apu_iommu1)->name, i);
 			continue;
-		} else if (ret < 0)
+		} else if (ret < 0) {
+			pm_runtime_put_noidle(apu->apu_iommu1);
 			pm_runtime_put_sync(apu->apu_iommu0);
+			goto iommu_get_error;
+		}
 
 	} while (ret < 0);
 
@@ -525,8 +531,10 @@ static int mt6895_apu_power_off(struct mtk_apu *apu)
 				 "%s: %s is disabled. Enable and retry(%d)\n",
 				 __func__,
 				 to_platform_device(apu->apu_iommu0)->name, i);
-		} else if (ret < 0)
+		} else if (ret < 0) {
 			pm_runtime_get_sync(apu->apu_iommu1);
+			goto iommu_put_error;
+		}
 
 	} while (ret < 0);
 

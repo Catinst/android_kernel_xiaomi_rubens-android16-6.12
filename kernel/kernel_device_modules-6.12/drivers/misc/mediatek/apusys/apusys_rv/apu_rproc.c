@@ -67,6 +67,7 @@ static int __apu_run(struct rproc *rproc)
 	struct device *dev = apu->dev;
 	struct apu_run *run = &apu->run;
 	struct timespec64 begin, end, delta;
+	bool powered_on = false;
 	int ret;
 
 	if (!hw_ops->start) {
@@ -78,6 +79,7 @@ static int __apu_run(struct rproc *rproc)
 		ret = hw_ops->power_on(apu);
 		if (ret < 0)
 			return dev_err_probe(dev, ret, "APU power-on failed\n");
+		powered_on = true;
 	}
 	ret = hw_ops->start(apu);
 	if (ret < 0)
@@ -118,6 +120,8 @@ stop:
 		return -EINVAL;
 	}
 	hw_ops->stop(apu);
+	if (powered_on && hw_ops->power_off)
+		hw_ops->power_off(apu);
 
 	return ret;
 }
@@ -418,8 +422,13 @@ static int apu_probe(struct platform_device *pdev)
 			apu_drv_debug("%s: start = 0x%llx, size = 0x%llx\n",
 				apusys_sec_mem_node->full_name, apu->apusys_sec_mem_start,
 				apu->apusys_sec_mem_size);
-			apu->apu_sec_mem_base = memremap(apu->apusys_sec_mem_start,
+			apu->apu_sec_mem_base = devm_memremap(dev, apu->apusys_sec_mem_start,
 				apu->apusys_sec_mem_size, MEMREMAP_WC);
+			if (IS_ERR(apu->apu_sec_mem_base)) {
+				ret = PTR_ERR(apu->apu_sec_mem_base);
+				apu->apu_sec_mem_base = NULL;
+				goto out_free_rproc;
+			}
 
 			apu->apusys_sec_info = (struct apusys_secure_info_t *)
 				(apu->apu_sec_mem_base + up_code_buf_sz);
@@ -449,8 +458,13 @@ static int apu_probe(struct platform_device *pdev)
 			apu->apusys_aee_coredump_mem_start,
 			apu->apusys_aee_coredump_mem_size);
 		apu->apu_aee_coredump_mem_base =
-			memremap(apu->apusys_aee_coredump_mem_start,
+			devm_memremap(dev, apu->apusys_aee_coredump_mem_start,
 				apu->apusys_aee_coredump_mem_size, MEMREMAP_WC);
+		if (IS_ERR(apu->apu_aee_coredump_mem_base)) {
+			ret = PTR_ERR(apu->apu_aee_coredump_mem_base);
+			apu->apu_aee_coredump_mem_base = NULL;
+			goto out_free_rproc;
+		}
 		apu->apusys_aee_coredump_info = (struct apusys_aee_coredump_info_t *)
 			apu->apu_aee_coredump_mem_base;
 	}
@@ -471,8 +485,10 @@ static int apu_probe(struct platform_device *pdev)
 	if (data->flags & F_AUTO_BOOT) {
 		ret = hw_ops->power_init(apu);
 		if (ret) {
-			if ((data->flags & F_FAST_ON_OFF) == 0)
+			if ((data->flags & F_FAST_ON_OFF) == 0) {
 				pm_runtime_put_sync(&pdev->dev);
+				pm_runtime_disable(&pdev->dev);
+			}
 			goto out_free_rproc;
 		}
 	}
@@ -632,6 +648,8 @@ remove_apu_memmap:
 	hw_ops->apu_memmap_remove(apu);
 
 out_free_rproc:
+	if (g_apu_struct == apu)
+		g_apu_struct = NULL;
 	rproc_free(rproc);
 
 	return ret;

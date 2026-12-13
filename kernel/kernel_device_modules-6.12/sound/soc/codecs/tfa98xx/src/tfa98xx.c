@@ -3066,6 +3066,7 @@ enum Tfa98xx_Error tfa98xx_adsp_send_calib_values_from_hal(void)
 	pr_info(" send data to DSP from HAL\n");
 
 	if (ret) {
+		cali_value[0] = 0;
 		pr_err("send data to error: err %d\n", ret);
 	}
 
