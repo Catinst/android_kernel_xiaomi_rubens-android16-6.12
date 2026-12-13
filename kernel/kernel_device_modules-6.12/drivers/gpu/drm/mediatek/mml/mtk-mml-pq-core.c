@@ -3323,8 +3323,7 @@ static long mml_pq_ioctl(struct file *file, unsigned int cmd,
 	mml_pq_msg("%s called %#x", __func__, cmd);
 	mml_pq_msg("%s tile_init=%#lx comp_config=%#lx",
 		__func__, (unsigned long)MML_PQ_IOC_TILE_INIT, (unsigned long)MML_PQ_IOC_COMP_CONFIG);
-	if (of_machine_is_compatible("mediatek,MT6895") &&
-	    of_property_read_bool(of_root, "xaga,dt-ver")) {
+	if (of_machine_is_compatible("mediatek,MT6895")) {
 		switch (cmd) {
 		case XAGA_PQ_TILE_INIT:
 			return mml_pq_tile_init_ioctl(arg, true);
@@ -3334,6 +3333,11 @@ static long mml_pq_ioctl(struct file *file, unsigned int cmd,
 			return mml_pq_aal_readback_ioctl(arg, true);
 		case XAGA_PQ_HDR_READBACK:
 			return mml_pq_hdr_readback_ioctl(arg, true);
+		case 0xc1b05704U: /* 5.10 MML_PQ_IOC_RSZ_CALLBACK */
+		{
+			DECLARE_WAIT_QUEUE_HEAD_ONSTACK(rsz_wq);
+			return wait_event_interruptible(rsz_wq, false);
+		}
 		}
 	}
 	switch (cmd) {
