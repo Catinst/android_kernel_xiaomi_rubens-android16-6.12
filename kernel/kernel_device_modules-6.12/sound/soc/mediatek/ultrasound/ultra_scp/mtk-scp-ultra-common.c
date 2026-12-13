@@ -78,7 +78,7 @@ void set_afe_dl_irq_target(int scp_enable)
 	if (scp_enable) {
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->id,
+				   0x1 << irq_data->irq_ap_en_shift,
 				   0x0);
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_scp_en_reg,
@@ -91,8 +91,8 @@ void set_afe_dl_irq_target(int scp_enable)
 				   0);
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->id,
-				   0x1 << irq_data->id);
+				   0x1 << irq_data->irq_ap_en_shift,
+				   0x1 << irq_data->irq_ap_en_shift);
 	}
 	regmap_read(afe->regmap, irq_data->irq_ap_en_reg, &mcu_en);
 	regmap_read(afe->regmap, irq_data->irq_scp_en_reg, &mcu_scp_en);
@@ -116,7 +116,7 @@ void set_afe_ul_irq_target(int scp_enable)
 	if (scp_enable) {
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->id,
+				   0x1 << irq_data->irq_ap_en_shift,
 				   0x0);
 
 		regmap_update_bits(afe->regmap,
@@ -131,8 +131,8 @@ void set_afe_ul_irq_target(int scp_enable)
 
 		regmap_update_bits(afe->regmap,
 				   irq_data->irq_ap_en_reg,
-				   0x1 << irq_data->id,
-				   0x1 << irq_data->id);
+				   0x1 << irq_data->irq_ap_en_shift,
+				   0x1 << irq_data->irq_ap_en_shift);
 	}
 	regmap_read(afe->regmap, irq_data->irq_ap_en_reg, &mcu_en);
 	regmap_read(afe->regmap, irq_data->irq_scp_en_reg, &mcu_scp_en);

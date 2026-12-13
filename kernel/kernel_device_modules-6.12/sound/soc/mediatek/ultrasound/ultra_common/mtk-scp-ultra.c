@@ -49,10 +49,10 @@ int mtk_scp_ultra_allocate_mem(struct snd_pcm_substream *substream,
 	int buf_offset;
 
 	if (id == scp_ultra->scp_ultra_dl_memif_id) {
-		buf_offset = 0;
-	} else if (id == scp_ultra->scp_ultra_ul_memif_id) {
 		buf_offset = ULTRA_BUF_OFFSET;
-	}  else {
+	} else if (id == scp_ultra->scp_ultra_ul_memif_id) {
+		buf_offset = ULTRA_BUF_OFFSET * 2;
+	} else {
 		dev_err(scp_ultra->dev, "%s(), wrong memif id\n", __func__);
 		return -EINVAL;
 	}
@@ -63,6 +63,12 @@ int mtk_scp_ultra_allocate_mem(struct snd_pcm_substream *substream,
 	dma_buf->bytes = size;
 
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SCP_SUPPORT)
+	if ((unsigned long long)buf_offset + size > ultra_resv_mem->size) {
+		dev_err(scp_ultra->dev,
+			"%s(), reserved dram overflow: offset=0x%x size=0x%x total=0x%llx\n",
+			__func__, buf_offset, size, ultra_resv_mem->size);
+		return -ENOMEM;
+	}
 	dma_buf->addr =
 		ultra_resv_mem->phy_addr + buf_offset;
 	dma_buf->area =

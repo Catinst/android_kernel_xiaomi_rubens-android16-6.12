@@ -166,7 +166,8 @@ static struct notifier_block usnd_scp_recover_notifier = {
 };
 #endif  /* #ifdef CONFIG_MTK_TINYSYS_SCP_SUPPORT */
 
-static int ultra_stop_memif_and_irq(struct mtk_base_scp_ultra *scp_ultra)
+static int ultra_stop_memif_and_irq(struct mtk_base_scp_ultra *scp_ultra,
+				    bool send_stop_ipi)
 {
 	struct mtk_base_scp_ultra_mem *ultra_mem = &scp_ultra->ultra_mem;
 	struct mtk_base_afe *afe = get_afe_base();
@@ -194,14 +195,10 @@ static int ultra_stop_memif_and_irq(struct mtk_base_scp_ultra *scp_ultra)
 		return 0;
 	}
 
-	// clear invalid irq
-	if (scp_ultra->usnd_state == SCP_ULTRA_STATE_START) {
-		ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_CLR_IRQ,
-			       true,
-			       0,
-			       NULL,
-			       ULTRA_IPI_BYPASS_ACK);
-	}
+	/*
+	 * Do not send AUDIO_TASK_USND_MSG_ID_CLR_IRQ: stock 5.10 rubens SCP
+	 * ultrasound firmware does not implement that message ID.
+	 */
 
 	// stop dl memif
 	ultra_memif_set_disable_hw_sema(afe, ultra_mem->ultra_dl_memif_id);
@@ -222,8 +219,8 @@ static int ultra_stop_memif_and_irq(struct mtk_base_scp_ultra *scp_ultra)
 
 	ultra_irq_set_target_hw_sema(false);
 
-	// stop scp
-	if (scp_ultra->usnd_state == SCP_ULTRA_STATE_START) {
+	// stop scp only on unexpected AFE hw_free before mixer STOP
+	if (send_stop_ipi && scp_ultra->usnd_state == SCP_ULTRA_STATE_START) {
 		ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_STOP,
 			       true,
 			       0,
@@ -246,7 +243,7 @@ int notify_ultra_afe_hw_free_event(struct notifier_block *nb, unsigned long even
 			pr_info("%s(), ultra already stopped, do nothing.\n", __func__);
 			return status;
 		}
-		if (ultra_stop_memif_and_irq(scp_ultra) == 0) {
+		if (ultra_stop_memif_and_irq(scp_ultra, true) == 0) {
 			afe_hw_free = true;
 			status = NOTIFY_STOP;
 			}
@@ -441,42 +438,6 @@ static int mtk_scp_ultra_gain_config_set(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
-static int mtk_scp_ultra_clr_irq(struct mtk_base_scp_ultra *scp_ultra,
-				 struct mtk_base_afe *afe,
-				 struct mtk_base_scp_ultra_mem *ultra_mem)
-{
-	struct mtk_base_afe_memif *memif =
-		&afe->memif[scp_ultra->scp_ultra_dl_memif_id];
-	struct mtk_base_afe_memif *memiful =
-		&afe->memif[scp_ultra->scp_ultra_ul_memif_id];
-	int irq_id_dl = memif->irq_usage;
-	struct mtk_base_afe_irq *irqs_dl = &afe->irqs[irq_id_dl];
-	const struct mtk_base_irq_data *irq_data_dl = irqs_dl->irq_data;
-	int irq_id_ul = memiful->irq_usage;
-	struct mtk_base_afe_irq *irqs_ul = &afe->irqs[irq_id_ul];
-	const struct mtk_base_irq_data *irq_data_ul = irqs_ul->irq_data;
-
-	pr_info("send USND_MSG_ID_CLR_IRQ.\n");
-	ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_CLR_IRQ,
-			true,
-			0,
-			NULL,
-			ULTRA_IPI_BYPASS_ACK);
-	// stop dl irq
-	ultra_irq_set_disable_hw_sema(afe,
-				irq_data_dl,
-				ultra_mem->ultra_dl_memif_id);
-	// stop ul irq
-	ultra_irq_set_disable_hw_sema(afe,
-				irq_data_ul,
-				ultra_mem->ultra_ul_memif_id);
-
-	mtk_ultra_clr_irq(afe, irq_data_dl);
-	mtk_ultra_clr_irq(afe, irq_data_ul);
-
-	return 0;
-}
-
 static int mtk_scp_ultra_engine_state_get(struct snd_kcontrol *kcontrol,
 					  struct snd_ctl_elem_value *ucontrol)
 {
@@ -533,12 +494,14 @@ static int mtk_scp_ultra_set_scp_state(int state)
 		payload[4] = param_config.channel_in;
 		payload[5] = param_config.period_in_size;
 		payload[6] = param_config.target_out_channel;
-		ret_val = ultra_ipi_send_msg(AUDIO_TASK_USND_MSG_ID_ON,
-					     true,
-					     7,
-					     &payload[0],
-					     ULTRA_IPI_NEED_ACK,
-					     param_config.format_out);
+		/* Match stock 5.10 rubens SCP protocol: param2 must be 0 and
+		 * ultra_suspend_lock stays held from ON until OFF/RECOVERY.
+		 */
+		ret_val = ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_ON,
+					 true,
+					 7,
+					 &payload[0],
+					 ULTRA_IPI_NEED_ACK);
 		if (ret_val == 0) {
 			pr_info("%s() set state on failed\n", __func__);
 			scp_ultra->usnd_state = SCP_ULTRA_STATE_OFF;
@@ -552,10 +515,8 @@ static int mtk_scp_ultra_set_scp_state(int state)
 			aud_wake_unlock(ultra_suspend_lock);
 			return -1;
 		}
-		aud_wake_unlock(ultra_suspend_lock);
 		return 0;
 	case SCP_ULTRA_STATE_OFF:
-		aud_wake_lock(ultra_suspend_lock);
 		afe->memif[scp_ultra_memif_dl_id].scp_ultra_enable = false;
 		afe->memif[scp_ultra_memif_ul_id].scp_ultra_enable = false;
 
@@ -567,20 +528,17 @@ static int mtk_scp_ultra_set_scp_state(int state)
 #if IS_ENABLED(CONFIG_MTK_TINYSYS_SCP_SUPPORT)
 		scp_deregister_feature(ULTRA_FEATURE_ID);
 #endif
+		aud_wake_unlock(ultra_suspend_lock);
 		if (ret_val == 0) {
 			pr_info("%s() set state off failed\n", __func__);
-			aud_wake_unlock(ultra_suspend_lock);
 			return -1;
 		}
-		aud_wake_unlock(ultra_suspend_lock);
 		return 0;
 	case SCP_ULTRA_STATE_START:
-		aud_wake_lock(ultra_suspend_lock);
 		pm_runtime_get_sync(afe->dev);
 		regmap_read(afe->regmap, memif_data->enable_reg, &value);
 		if (!(value & (1 << memif_data->enable_shift))) {
 			pm_runtime_put(afe->dev);
-			aud_wake_unlock(ultra_suspend_lock);
 			return -1;
 		}
 		ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_START,
@@ -589,31 +547,23 @@ static int mtk_scp_ultra_set_scp_state(int state)
 			       NULL,
 			       ULTRA_IPI_NEED_ACK);
 		pm_runtime_put(afe->dev);
-		aud_wake_unlock(ultra_suspend_lock);
 		return 0;
 	case SCP_ULTRA_STATE_STOP:
-		aud_wake_lock(ultra_suspend_lock);
 		pm_runtime_get_sync(afe->dev);
-
-		mtk_scp_ultra_clr_irq(scp_ultra, afe, ultra_mem);
 		ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_STOP,
 			       true,
 			       0,
 			       NULL,
 			       ULTRA_IPI_NEED_ACK);
 		pm_runtime_put(afe->dev);
-		aud_wake_unlock(ultra_suspend_lock);
 		return 0;
 	case SCP_ULTRA_STATE_RECOVERY:
 		if (old_usnd_state == SCP_ULTRA_STATE_OFF ||
 		    old_usnd_state == SCP_ULTRA_STATE_IDLE ||
 		    old_usnd_state == SCP_ULTRA_STATE_RECOVERY)
 			return 0;
-		aud_wake_lock(ultra_suspend_lock);
 		if (old_usnd_state == SCP_ULTRA_STATE_START) {
 			pm_runtime_get_sync(afe->dev);
-
-			mtk_scp_ultra_clr_irq(scp_ultra, afe, ultra_mem);
 			ultra_ipi_send(AUDIO_TASK_USND_MSG_ID_STOP,
 				       true,
 				       0,
@@ -796,7 +746,7 @@ static int mtk_scp_ultra_pcm_stop(struct snd_soc_component *component,
 		return 0;
 	}
 	pr_info("%s. stop ultra in component stop", __func__);
-	ultra_stop_memif_and_irq(scp_ultra);
+	ultra_stop_memif_and_irq(scp_ultra, false);
 	return 0;
 }
 
