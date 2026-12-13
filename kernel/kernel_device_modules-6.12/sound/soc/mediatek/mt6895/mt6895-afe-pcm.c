@@ -3618,6 +3618,8 @@ struct attribute_group afe_bin_attr_group = {
 };
 
 
+extern unsigned int elliptic_add_platform_controls(void *platform);
+
 static int mt6895_afe_component_probe(struct snd_soc_component *component)
 {
 	struct mtk_base_afe *afe = snd_soc_component_get_drvdata(component);
@@ -3627,6 +3629,7 @@ static int mt6895_afe_component_probe(struct snd_soc_component *component)
 
 	mtk_afe_add_sub_dai_control(component);
 	mt6895_add_misc_control(component);
+	elliptic_add_platform_controls(component);
 
 	bin_attr_afe_dump.private = (void *)afe;
 	ret = snd_card_add_dev_attr(card, &afe_bin_attr_group);

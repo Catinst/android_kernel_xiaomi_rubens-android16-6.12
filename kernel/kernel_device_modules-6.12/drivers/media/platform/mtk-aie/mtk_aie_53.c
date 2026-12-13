@@ -33,6 +33,12 @@
 #include "cmdq-sec.h"
 #include "mtk_aie.h"
 
+/* Enforce stock 5.10 ISP7.1 libmtkcam_aie.so UAPI layout */
+static_assert(sizeof(struct aie_enq_info) == 0x24ce0);
+static_assert(offsetof(struct aie_enq_info, fd_out.fd_pyramid0_num) == 0x60);
+static_assert(offsetof(struct aie_enq_info, fd_out.fd_total_num) == 0x66);
+static_assert(offsetof(struct aie_enq_info, fd_out.rpn31_rlt) == 0x68);
+
 #define FLD
 #define AIE_QOS_MAX 4
 #define AIE_QOS_RA_IDX 0

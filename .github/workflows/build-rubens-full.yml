@@ -188,7 +188,14 @@ jobs:
           # Redmi K50 / rubens Elliptic ultrasound proximity sensor
           OUT="$PWD/out/gki-device" JOBS="$JOBS" \
             bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/mediatek/elliptic \
-            CONFIG_PRODUCT_RUBENS_ELLIPTIC=y || true
+            CONFIG_PRODUCT_RUBENS_ELLIPTIC=y
+          test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/elliptic/elliptic.ko
+          # Rebuild MT6895 AFE against elliptic.ko Module.symvers for elliptic_add_platform_controls
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" KBUILD_MODPOST_WARN=1 \
+            bash kernel/xaga/scripts/build-vendor-one.sh sound/soc/mediatek/mt6895 \
+            CONFIG_DEVICE_MODULES_SND_SOC_MT6895=m \
+            CONFIG_DEVICE_MODULES_SND_SOC_MT6895_MT6368=m
+          test -s kernel/kernel_device_modules-6.12/sound/soc/mediatek/mt6895/snd-soc-mt6895-afe.ko
           # MediaTek SoC info (/sys/devices/soc0 for DevCheck vendor/model)
           OUT="$PWD/out/gki-device" JOBS="$JOBS" \
             bash kernel/xaga/scripts/build-vendor-one.sh drivers/soc/mediatek \
