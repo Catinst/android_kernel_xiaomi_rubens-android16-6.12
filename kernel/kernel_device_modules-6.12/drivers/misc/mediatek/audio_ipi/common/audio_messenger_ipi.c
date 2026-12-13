@@ -65,6 +65,22 @@ static void audio_ipi_msg_dispatcher(int id, void *data, unsigned int len);
  */
 static bool mt6895_legacy_tasks;
 
+/* Stock 5.10 rubens audio_task.h has 31 tasks: 9=AUDPLAYBACK, 26..30=controllers */
+unsigned int audio_ipi_hal_count(void)
+{
+	return mt6895_legacy_tasks ? 31 : TASK_SCENE_SIZE;
+}
+
+unsigned int audio_ipi_hal_task(unsigned int task)
+{
+	if (mt6895_legacy_tasks && task == 9)
+		return TASK_SCENE_AUDPLAYBACK;
+	if (mt6895_legacy_tasks && task >= 26 && task <= 30)
+		return TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A + task - 26;
+	return task;
+}
+
+
 static int task_to_firmware(unsigned int task)
 {
 	if (!mt6895_legacy_tasks)

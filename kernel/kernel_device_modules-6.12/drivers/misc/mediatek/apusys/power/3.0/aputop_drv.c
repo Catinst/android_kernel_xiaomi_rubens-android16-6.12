@@ -48,6 +48,8 @@ module_param(dev_bitmap, uint, 0444);
 MODULE_PARM_DESC(dev_bitmap,
 "Different devices combination for fpga platform, check platform code for detail");
 
+typedef int (*apu_throttle_callback)(int *request_id, unsigned long state);
+
 int __weak register_pt_low_battery_apu_cb(apu_throttle_callback cb)
 {
 	return 0;
