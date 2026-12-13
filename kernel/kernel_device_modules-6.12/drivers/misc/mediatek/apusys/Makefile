@@ -15,7 +15,7 @@
 UTIL_DIR = util
 
 # declare apusys version
-APUSYS_VERSION_MIDWARE = 3.0
+APUSYS_VERSION_MIDWARE = 2.0
 APUSYS_VERSION_SAMPLE = 2.0
 APUSYS_VERSION_DEBUG = 1.0
 APUSYS_VERSION_MNOC = 1.5
@@ -49,6 +49,7 @@ ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/
 ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/include/mt-plat/
 ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/slbc/
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/debug/
+ifeq ($(APUSYS_VERSION_MIDWARE),3.0)
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/$(APUSYS_VERSION_MIDWARE)/plat/
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/$(APUSYS_VERSION_MIDWARE)/plat/ap/
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/$(APUSYS_VERSION_MIDWARE)/plat/ap/sample/
@@ -58,6 +59,7 @@ ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/$(APUSYS_VERSION_MIDWARE)/plat/power_budget/
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/$(APUSYS_VERSION_MIDWARE)/plat/dvfs_policy/
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/midware/$(APUSYS_VERSION_MIDWARE)/plat/sanity/
+endif
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/$(UTIL_DIR)/
 
 # apusys-objs += midware/$(APUSYS_VERSION_MIDWARE)/mdw_drv.o
@@ -414,7 +416,7 @@ ccflags-y += -I$(srctree)/kernel/
 #apusys-objs += aiste/aiste.o
 
 # aov
-APUSYS_VERSION_MIDWARE = 3.0
+APUSYS_VERSION_MIDWARE = 2.0
 UTIL_DIR = util
 
 ccflags-y += -iquote$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/apusys/aov

@@ -6,51 +6,44 @@ apusys-y := \
 	core/apusys_core.o \
 	util/apusys_trace.o \
 	util/apu_bmap.o \
-	secure_mem/smmu_device.o \
-	midware/3.0/mdw_cb_appendix.o \
-	midware/3.0/mdw_cmd.o \
-	midware/3.0/mdw_cmn.o \
-	midware/3.0/mdw_dbg.o \
-	midware/3.0/mdw_dev.o \
-	midware/3.0/mdw_drv.o \
-	midware/3.0/mdw_fence.o \
-	midware/3.0/mdw_hs.o \
-	midware/3.0/mdw_import.o \
-	midware/3.0/mdw_ioctl.o \
-	midware/3.0/mdw_mem.o \
-	midware/3.0/mdw_mem_pool.o \
-	midware/3.0/mdw_sysfs.o \
-	midware/3.0/mdw_util.o \
-	midware/3.0/plat/ap/mdw_ap.o \
-	midware/3.0/plat/ap/mdw_ap_cmd.o \
-	midware/3.0/plat/ap/mdw_ap_dispr.o \
-	midware/3.0/plat/ap/mdw_ap_queue.o \
-	midware/3.0/plat/ap/mdw_ap_queue_deadline.o \
-	midware/3.0/plat/ap/mdw_ap_queue_norm.o \
-	midware/3.0/plat/ap/mdw_ap_rsc.o \
-	midware/3.0/plat/ap/mdw_ap_sched.o \
-	midware/3.0/plat/ap/mdw_ap_tag.o \
-	midware/3.0/plat/ap/sample/mdw_sample.o \
-	midware/3.0/plat/cmd_history/mdw_ch.o \
-	midware/3.0/plat/dvfs_policy/mdw_dplcy.o \
-	midware/3.0/plat/ext/mdw_ext_cmd.o \
-	midware/3.0/plat/ext/mdw_ext_drv.o \
-	midware/3.0/plat/ext/mdw_ext_hs.o \
-	midware/3.0/plat/ext/mdw_ext_ioctl.o \
-	midware/3.0/plat/mdw_plat_v2.o \
-	midware/3.0/plat/mdw_plat_v4.o \
-	midware/3.0/plat/mdw_plat_v6.o \
-	midware/3.0/plat/power_budget/mdw_pb.o \
-	midware/3.0/plat/rv/mdw_rv.o \
-	midware/3.0/plat/rv/mdw_rv_dev.o \
-	midware/3.0/plat/rv/mdw_rv_tag.o \
-	midware/3.0/plat/sanity/mdw_sanity.o \
-	apu_mem/apu_mem_export.o \
-	apu_mem/apu_sysmem_aram.o \
-	apu_mem/apu_sysmem_dbg.o \
-	apu_mem/apu_sysmem_dmaheap.o \
-	apu_mem/apu_sysmem_drv.o \
-	apu_mem/apu_sysmem_pages.o \
+	midware/2.0/ap/sample/mdw_sample.o \
+	midware/2.0/ap/mdw_ap.o \
+	midware/2.0/ap/mdw_ap_cmd.o \
+	midware/2.0/ap/mdw_ap_dispr.o \
+	midware/2.0/ap/mdw_ap_queue.o \
+	midware/2.0/ap/mdw_ap_queue_deadline.o \
+	midware/2.0/ap/mdw_ap_queue_norm.o \
+	midware/2.0/ap/mdw_ap_rsc.o \
+	midware/2.0/ap/mdw_ap_sched.o \
+	midware/2.0/ap/mdw_ap_tag.o \
+	midware/2.0/ext/mdw_ext.o \
+	midware/2.0/ext/mdw_ext_cmd.o \
+	midware/2.0/ext/mdw_ext_hs.o \
+	midware/2.0/ext/mdw_ext_ioctl.o \
+	midware/2.0/mdw_cmd.o \
+	midware/2.0/mdw_cmn.o \
+	midware/2.0/mdw_ctx.o \
+	midware/2.0/mdw_dbg.o \
+	midware/2.0/mdw_dev.o \
+	midware/2.0/mdw_drv.o \
+	midware/2.0/mdw_hs.o \
+	midware/2.0/mdw_import.o \
+	midware/2.0/mdw_ioctl.o \
+	midware/2.0/mdw_mem.o \
+	midware/2.0/mdw_mem_aram.o \
+	midware/2.0/mdw_mem_dma.o \
+	midware/2.0/mdw_mem_drv.o \
+	midware/2.0/mdw_mem_pool.o \
+	midware/2.0/mdw_mem_rsc.o \
+	midware/2.0/mdw_sysfs.o \
+	midware/2.0/mdw_util.o \
+	midware/2.0/cmd/mdw_cmd_cmn.o \
+	midware/2.0/cmd/mdw_cmd_v2.o \
+	midware/2.0/rv/mdw_rv.o \
+	midware/2.0/rv/mdw_rv_cmd_v2.o \
+	midware/2.0/rv/mdw_rv_dev.o \
+	midware/2.0/rv/mdw_rv_pb.o \
+	midware/2.0/rv/mdw_rv_tag.o \
 	apu_mem/apummu/common/apummu_boot.o \
 	apu_mem/apummu/common/apummu_dbg.o \
 	apu_mem/apummu/common/apummu_drv.o \
@@ -74,13 +67,19 @@ apusys-y := \
 	apu_mem/reviser/2.0/common/reviser_remote.o \
 	apu_mem/reviser/2.0/common/reviser_remote_cmd.o \
 	apu_mem/reviser/2.0/common/reviser_table_mgt.o \
-	apu_mem/reviser/2.0/platform/reviser_device.o \
-	apu_mem/reviser/2.0/platform/reviser_plat.o \
 	apu_mem/reviser/2.0/platform/v_1_0/reviser_hw_v1_0.o \
 	apu_mem/reviser/2.0/platform/v_1_0/reviser_plat_v1_0.o \
 	apu_mem/reviser/2.0/platform/v_1_0/reviser_reg_v1_0.o \
 	apu_mem/reviser/2.0/platform/v_rv/reviser_hw_vrv.o \
 	apu_mem/reviser/2.0/platform/v_rv/reviser_plat_vrv.o \
+	apu_mem/reviser/2.0/platform/reviser_device.o \
+	apu_mem/reviser/2.0/platform/reviser_plat.o \
+	apu_mem/apu_mem_export.o \
+	apu_mem/apu_sysmem_aram.o \
+	apu_mem/apu_sysmem_dbg.o \
+	apu_mem/apu_sysmem_dmaheap.o \
+	apu_mem/apu_sysmem_drv.o \
+	apu_mem/apu_sysmem_pages.o \
 	edma/edma_cmd_hnd.o \
 	edma/edma_dbgfs.o \
 	edma/edma_driver.o \
@@ -98,7 +97,19 @@ apusys-y := \
 	mnoc/1.5/platform/v1_52/mnoc_hw_v1_52.o \
 	mnoc/1.5/utilities/mnoc_util.o \
 	power/2.5/common/apu-tag.o \
-	pbm/apu_power_budget.o \
+	mdla/platform/rv/mdla_data.o \
+	mdla/platform/rv/mdla_rv.o \
+	mdla/platform/v1_0/mdla_irq_v1_0.o \
+	mdla/platform/v1_0/mdla_pmu_v1_0.o \
+	mdla/platform/v1_0/mdla_v1_0.o \
+	mdla/platform/v1_x/mdla_irq_v1_x.o \
+	mdla/platform/v1_x/mdla_pmu_v1_x.o \
+	mdla/platform/v1_x/mdla_sched_v1_x.o \
+	mdla/platform/v1_x/mdla_v1_x.o \
+	mdla/platform/v2_0/mdla_irq_v2_0.o \
+	mdla/platform/v2_0/mdla_pmu_v2_0.o \
+	mdla/platform/v2_0/mdla_sched_v2_0.o \
+	mdla/platform/v2_0/mdla_v2_0.o \
 	mdla/common/mdla_cmd_proc.o \
 	mdla/common/mdla_driver.o \
 	mdla/common/mdla_ioctl.o \
@@ -116,19 +127,6 @@ apusys-y := \
 	mdla/interface/mdla_power_ctrl_v2_0.o \
 	mdla/platform/mdla_plat_device.o \
 	mdla/platform/mdla_plat_driver.o \
-	mdla/platform/rv/mdla_data.o \
-	mdla/platform/rv/mdla_rv.o \
-	mdla/platform/v1_0/mdla_irq_v1_0.o \
-	mdla/platform/v1_0/mdla_pmu_v1_0.o \
-	mdla/platform/v1_0/mdla_v1_0.o \
-	mdla/platform/v1_x/mdla_irq_v1_x.o \
-	mdla/platform/v1_x/mdla_pmu_v1_x.o \
-	mdla/platform/v1_x/mdla_sched_v1_x.o \
-	mdla/platform/v1_x/mdla_v1_x.o \
-	mdla/platform/v2_0/mdla_irq_v2_0.o \
-	mdla/platform/v2_0/mdla_pmu_v2_0.o \
-	mdla/platform/v2_0/mdla_sched_v2_0.o \
-	mdla/platform/v2_0/mdla_v2_0.o \
 	mdla/utilities/mdla_debug.o \
 	mdla/utilities/mdla_ipi.o \
 	mdla/utilities/mdla_profile.o \
@@ -136,12 +134,6 @@ apusys-y := \
 	mdla/utilities/mdla_util.o \
 	devapc/dapc.o \
 	devapc/dapc_cfg.o \
-	aiste/aiste_debug.o \
-	aiste/aiste_drv.o \
-	aiste/aiste_ioctl.o \
-	aiste/aiste_qos.o \
-	aiste/aiste_scmi.o \
-	aiste/aiste_thread.o \
 	apusys_rv/aov_recovery.o \
 	apusys_rv/apu_config.o \
 	apusys_rv/apu_coredump.o \
@@ -192,17 +184,7 @@ apusys-y := \
 	mvpu/platform/v3/3.0/mvpu30_platdata.o \
 	mvpu/platform/v3/3.0/mvpu30_sec.o \
 	mvpu/platform/v3/3.0/mvpu30_valid.o \
-	mvpu/platform/v3/mvpu3_preempt.o \
-	aps/aps_driver.o \
-	aps/aps_ipi.o \
-	aps/aps_sysfs.o \
-	hds/hds_cmd.o \
-	hds/hds_dev.o \
-	hds/hds_drv.o \
-	hds/hds_sysfs.o \
-	hds/platform/1.0/hds_plat_1_0.o \
-	hds/platform/1.0/hds_plat_1_0_tag.o \
-	hds/platform/hds_plat.o
+	mvpu/platform/v3/mvpu3_preempt.o
 
 ifneq ($(filter y m,$(CONFIG_MTK_APUSYS_DEBUG)),)
 apusys-y += debug/apu_tags.o debug/apu_tp.o debug/1.0/common/debug_drv.o debug/1.0/platform/debug_plat_device.o debug/1.0/platform/debug_platform.o
@@ -221,16 +203,13 @@ apusys-y += mnoc/1.5/common/mnoc_dbg.o mnoc/1.5/common/mnoc_qos.o mnoc/1.5/commo
 endif
 ccflags-y += -iquote$(src)/include -I$(src)/include
 ccflags-y += -iquote$(src)/debug -I$(src)/debug
-ccflags-y += -iquote$(src)/midware/3.0 -I$(src)/midware/3.0
-ccflags-y += -iquote$(src)/midware/3.0/plat -I$(src)/midware/3.0/plat
-ccflags-y += -iquote$(src)/midware/3.0/plat/ap -I$(src)/midware/3.0/plat/ap
-ccflags-y += -iquote$(src)/midware/3.0/plat/ap/sample -I$(src)/midware/3.0/plat/ap/sample
-ccflags-y += -iquote$(src)/midware/3.0/plat/cmd_history -I$(src)/midware/3.0/plat/cmd_history
-ccflags-y += -iquote$(src)/midware/3.0/plat/dvfs_policy -I$(src)/midware/3.0/plat/dvfs_policy
-ccflags-y += -iquote$(src)/midware/3.0/plat/ext -I$(src)/midware/3.0/plat/ext
-ccflags-y += -iquote$(src)/midware/3.0/plat/power_budget -I$(src)/midware/3.0/plat/power_budget
-ccflags-y += -iquote$(src)/midware/3.0/plat/rv -I$(src)/midware/3.0/plat/rv
-ccflags-y += -iquote$(src)/midware/3.0/plat/sanity -I$(src)/midware/3.0/plat/sanity
+ccflags-y += -iquote$(src)/midware/2.0 -I$(src)/midware/2.0
+ccflags-y += -iquote$(src)/midware/2.0/ap -I$(src)/midware/2.0/ap
+ccflags-y += -iquote$(src)/midware/2.0/ap/dummy -I$(src)/midware/2.0/ap/dummy
+ccflags-y += -iquote$(src)/midware/2.0/ap/sample -I$(src)/midware/2.0/ap/sample
+ccflags-y += -iquote$(src)/midware/2.0/cmd -I$(src)/midware/2.0/cmd
+ccflags-y += -iquote$(src)/midware/2.0/ext -I$(src)/midware/2.0/ext
+ccflags-y += -iquote$(src)/midware/2.0/rv -I$(src)/midware/2.0/rv
 ccflags-y += -iquote$(src)/apu_mem -I$(src)/apu_mem
 ccflags-y += -iquote$(src)/apu_mem/reviser/2.0/common -I$(src)/apu_mem/reviser/2.0/common
 ccflags-y += -iquote$(src)/apu_mem/reviser/2.0/platform -I$(src)/apu_mem/reviser/2.0/platform

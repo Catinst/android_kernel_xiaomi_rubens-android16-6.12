@@ -12,6 +12,7 @@
 #include <asm/arch_timer.h>
 #include <sound/soc.h>
 #include <linux/pm_runtime.h>
+#include <linux/workqueue.h>
 #include "mtk-afe-external.h"
 
 #include "audio_ultra_msg_id.h"
@@ -48,6 +49,47 @@ static bool pcm_dump_switch;
 static bool pcm_dump_on;
 static bool afe_hw_free; // if afe hw free and call stop by notify, set yes to avoid stop again
 static bool toggle_clr_irq; // config in dts to indicator platform use toggle clean irq
+static struct delayed_work ultra_diag_work;
+static int ultra_diag_step;
+static const unsigned int ultra_diag_delays_ms[] = { 1000, 1000, 2000, 3000, 3000 };
+
+static void ultra_diag_work_fn(struct work_struct *work)
+{
+	struct mtk_base_scp_ultra *scp_ultra = get_scp_ultra_base();
+	struct mtk_base_afe *afe = get_afe_base();
+	unsigned int agent = 0, dl7_cur = 0, vul3_cur = 0;
+	unsigned int irq_en = 0, ap_en = 0, scp_en = 0;
+	unsigned int dl7_l = 0, dl7_r = 0, vul3_l = 0, vul3_r = 0;
+
+	if (!scp_ultra || !afe || !afe->regmap)
+		return;
+	if (scp_ultra->usnd_state != SCP_ULTRA_STATE_START &&
+	    scp_ultra->usnd_state != SCP_ULTRA_STATE_ON)
+		return;
+	if (!pm_runtime_active(afe->dev)) {
+		pr_info("[RUBENS-ULTRA-DIAG] step=%d state=%u afe_rpm=suspended\n",
+			ultra_diag_step, scp_ultra->usnd_state);
+		return;
+	}
+	regmap_read(afe->regmap, 0x1b00, &agent);
+	regmap_read(afe->regmap, 0x0f94, &dl7_cur);
+	regmap_read(afe->regmap, 0x0238, &vul3_cur);
+	regmap_read(afe->regmap, 0x03a0, &irq_en);
+	regmap_read(afe->regmap, 0x03b4, &ap_en);
+	regmap_read(afe->regmap, 0x03d4, &scp_en);
+	regmap_read(afe->regmap, 0x0c08, &dl7_l);
+	regmap_read(afe->regmap, 0x0c04, &dl7_r);
+	regmap_read(afe->regmap, 0x0ba8, &vul3_l);
+	regmap_read(afe->regmap, 0x0ba4, &vul3_r);
+	pr_info("[RUBENS-ULTRA-DIAG] step=%d state=%u agent=0x%x dl7_cur=0x%x vul3_cur=0x%x irq_en=0x%x ap=0x%x scp=0x%x dl7=0x%x/%x vul3=0x%x/%x\n",
+		ultra_diag_step, scp_ultra->usnd_state, agent,
+		dl7_cur, vul3_cur, irq_en, ap_en, scp_en,
+		dl7_l, dl7_r, vul3_l, vul3_r);
+	ultra_diag_step++;
+	if (ultra_diag_step < ARRAY_SIZE(ultra_diag_delays_ms))
+		schedule_delayed_work(&ultra_diag_work,
+				      msecs_to_jiffies(ultra_diag_delays_ms[ultra_diag_step]));
+}
 static const char *const mtk_scp_ultra_dump_str[] = {
 	"Off",
 	"On"};
@@ -733,6 +775,9 @@ static int mtk_scp_ultra_pcm_start(struct snd_soc_component *component,
 	ultra_irq_set_enable_hw_sema(afe,
 				     irq_data_ul,
 				     ultra_mem->ultra_ul_memif_id);
+	ultra_diag_step = 0;
+	schedule_delayed_work(&ultra_diag_work,
+			      msecs_to_jiffies(ultra_diag_delays_ms[0]));
 	return 0;
 }
 
@@ -746,6 +791,7 @@ static int mtk_scp_ultra_pcm_stop(struct snd_soc_component *component,
 		return 0;
 	}
 	pr_info("%s. stop ultra in component stop", __func__);
+	cancel_delayed_work(&ultra_diag_work);
 	ultra_stop_memif_and_irq(scp_ultra, false);
 	return 0;
 }
@@ -754,6 +800,7 @@ static int mtk_scp_ultra_pcm_close(struct snd_soc_component *component,
 				   struct snd_pcm_substream *substream)
 {
 	struct mtk_base_afe *afe = get_afe_base();
+	cancel_delayed_work_sync(&ultra_diag_work);
 	if (pcm_dump_on) {
 		/* scp ultra dump buffer use dram */
 		if (afe->release_dram_resource)
@@ -837,6 +884,7 @@ static int mtk_scp_ultra_pcm_new(struct snd_soc_component *component)
 	ultra_suspend_lock = aud_wake_lock_init(NULL, "ultra wakelock");
 	pcm_dump_switch = false;
 	scp_ultra->usnd_state = SCP_ULTRA_STATE_OFF;
+	INIT_DELAYED_WORK(&ultra_diag_work, ultra_diag_work_fn);
 	register_ultra_afe_hw_free_notifier(&ultra_afe_hw_free_notifier);
 	if (of_property_read_bool(scp_ultra->dev->of_node, "ultra-afe-with-adsp")) {
 		afe->memif[scp_ultra->scp_ultra_dl_memif_id].use_dram_only = 1;
@@ -857,6 +905,7 @@ static int mtk_scp_ultra_pcm_new(struct snd_soc_component *component)
 static void mtk_scp_ultra_pcm_remove(struct snd_soc_component *component)
 {
 	pr_info("ultra remove");
+	cancel_delayed_work_sync(&ultra_diag_work);
 	unregister_ultra_afe_hw_free_notifier(&ultra_afe_hw_free_notifier);
 }
 

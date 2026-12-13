@@ -175,6 +175,8 @@ sspm_v3.ko
 mtk_qos.ko
 mtk_gpu_qos.ko
 mtk-dvfsrc-helper.ko
+apu_top.ko
+apusys.ko
 thermal_interface.ko
 ged.ko
 mali_kbase.ko

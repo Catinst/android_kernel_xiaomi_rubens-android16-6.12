@@ -214,6 +214,16 @@ jobs:
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/pwm/mtk-pwm.ko
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/irtx/mtk_irtx_pwm.ko
           test -s kernel/kernel_device_modules-6.12/drivers/media/platform/mtk-aie/mtk_aie.ko
+          # MT6895 APUSYS Midware 2.0 + apu_top (native NPU/MDLA)
+          APUDIR=drivers/misc/mediatek/apusys
+          DM="$PWD/kernel/kernel_device_modules-6.12"
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
+            bash kernel/xaga/scripts/build-vendor-one.sh \
+            "$APUDIR" CONFIG_MTK_APUSYS_SUPPORT=m
+          test -s "$DM/$APUDIR/power/apu_top.ko"
+          test -s "$DM/$APUDIR/apusys.ko"
+          modinfo -F depends "$DM/$APUDIR/power/apu_top.ko"
+          modinfo -F depends "$DM/$APUDIR/apusys.ko"
 
       - name: Build MT6895 external modules (GPU Mali r54, connectivity Wi-Fi/BT, NFC)
         run: |
