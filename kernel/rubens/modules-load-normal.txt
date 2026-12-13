@@ -270,4 +270,3 @@ mtk-cam-plat-mt6895.ko
 mtk-cam-isp.ko
 mtk-pwm.ko
 mtk_irtx_pwm.ko
-mtk_aie.ko
