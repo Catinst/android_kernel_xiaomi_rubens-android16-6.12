@@ -32,8 +32,6 @@
 #include <linux/soc/mediatek/mtk-cmdq-ext.h>
 #include "cmdq-sec.h"
 #include "mtk_aie.h"
-#include "mtk_dma_contig.h"
-#include "mem/aie_videobuf2-dma-contig.h"
 
 #define FLD
 #define AIE_QOS_MAX 4
@@ -1566,28 +1564,34 @@ static int mtk_aie_probe(struct platform_device *pdev)
 	}
 
 	fd->fdvt_clt = cmdq_mbox_create(dev, 0);
-	if (!fd->fdvt_clt)
-		dev_info(dev, "cmdq mbox create fail\n");
-	else
-		dev_info(dev, "cmdq mbox create done\n");
+	if (IS_ERR_OR_NULL(fd->fdvt_clt)) {
+		dev_err(dev, "cmdq mbox create fail\n");
+		return fd->fdvt_clt ? PTR_ERR(fd->fdvt_clt) : -ENODEV;
+	}
+	dev_info(dev, "cmdq mbox create done\n");
 
 #if CMDQ_SEC_READY
 	fd->fdvt_secure_clt = cmdq_mbox_create(dev, 1);
-
-	if (!fd->fdvt_secure_clt)
-		dev_info(dev, "cmdq mbox create fail\n");
-	else
-		dev_info(dev, "cmdq mbox create done\n");
+	if (IS_ERR_OR_NULL(fd->fdvt_secure_clt)) {
+		dev_err(dev, "cmdq secure mbox create fail\n");
+		return fd->fdvt_secure_clt ? PTR_ERR(fd->fdvt_secure_clt) : -ENODEV;
+	}
+	dev_info(dev, "cmdq secure mbox create done\n");
 #endif
 
-	of_property_read_u32(pdev->dev.of_node, "fdvt-frame-done", &(fd->fdvt_event_id));
+	if (of_property_read_u32(pdev->dev.of_node, "fdvt_frame_done", &(fd->fdvt_event_id)))
+		of_property_read_u32(pdev->dev.of_node, "fdvt-frame-done", &(fd->fdvt_event_id));
 
 #if CMDQ_SEC_READY
-	of_property_read_u32(pdev->dev.of_node, "sw-sync-token-tzmp-aie-wait",
-				&(fd->fdvt_sec_wait));
+	if (of_property_read_u32(pdev->dev.of_node, "sw_sync_token_tzmp_aie_wait",
+				 &(fd->fdvt_sec_wait)))
+		of_property_read_u32(pdev->dev.of_node, "sw-sync-token-tzmp-aie-wait",
+				     &(fd->fdvt_sec_wait));
 	dev_info(dev, "fdvt_sec_wait is %d\n", fd->fdvt_sec_wait);
-	of_property_read_u32(pdev->dev.of_node, "sw-sync-token-tzmp-aie-set",
-				&(fd->fdvt_sec_set));
+	if (of_property_read_u32(pdev->dev.of_node, "sw_sync_token_tzmp_aie_set",
+				 &(fd->fdvt_sec_set)))
+		of_property_read_u32(pdev->dev.of_node, "sw-sync-token-tzmp-aie-set",
+				     &(fd->fdvt_sec_set));
 	dev_info(dev, "fdvt_sec_set is %d\n", fd->fdvt_sec_set);
 #endif
 
@@ -1646,7 +1650,7 @@ err_destroy_mutex:
 	return ret;
 }
 
-static int mtk_aie_remove(struct platform_device *pdev)
+static void mtk_aie_remove(struct platform_device *pdev)
 {
 	struct mtk_aie_dev *fd = dev_get_drvdata(&pdev->dev);
 
@@ -1659,8 +1663,6 @@ static int mtk_aie_remove(struct platform_device *pdev)
 	destroy_workqueue(fd->frame_done_wq);
 	fd->frame_done_wq = NULL;
 	mutex_destroy(&fd->vfd_lock);
-
-	return 0;
 }
 
 static int mtk_aie_runtime_suspend(struct device *dev)

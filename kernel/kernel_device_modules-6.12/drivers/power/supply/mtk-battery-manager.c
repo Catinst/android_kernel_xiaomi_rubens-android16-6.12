@@ -1635,7 +1635,9 @@ void bm_battery_service_init(struct mtk_battery_manager *bm)
 
 	bm->bs_data.psy =
 	power_supply_register(
-		bm->dev, &bm->bs_data.psd, &bm->bs_data.psy_cfg);
+		(bm->gm1 && bm->gm1->gauge && bm->gm1->gauge->pdev) ?
+		&bm->gm1->gauge->pdev->dev : bm->dev,
+		&bm->bs_data.psd, &bm->bs_data.psy_cfg);
 	if (IS_ERR(bm->bs_data.psy))
 		pr_err("[BAT_probe] power_supply_register Battery Fail !!\n");
 
@@ -2003,7 +2005,7 @@ static int mtk_bm_probe(struct platform_device *pdev)
 		pr_err("[%s]can not get gauge1 psy\n", __func__);
 	} else {
 		gauge = (struct mtk_gauge *)power_supply_get_drvdata(psy);
-		if (gauge != NULL) {
+		if (gauge != NULL && gauge->gm != NULL) {
 			bm->gm1 = gauge->gm;
 			bm->gm1->id = 0;
 			bm->gm1->bm = bm;
@@ -2038,7 +2040,7 @@ static int mtk_bm_probe(struct platform_device *pdev)
 	} else
 		pr_err("[%s]gauge configuration is incorrect\n", __func__);
 
-	if (bm->gm1 == NULL && bm->gm2 == NULL) {
+	if (bm->gm1 == NULL) {
 		/* XAGA-PORT: the gauge is probed asynchronously, so at
 		 * modules.load time this manager can be reached first and
 		 * would otherwise give up permanently, leaving the system

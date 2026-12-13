@@ -95,7 +95,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/gki-device-cache
-          key: gki-device-6.12.58-aurora-dev1-v1
+          key: gki-device-6.12.58-aurora-dev2-v1
 
       - name: Unpack GKI device output (or build if cache miss)
         run: |
@@ -106,7 +106,7 @@ jobs:
             JOBS=$(nproc)
             bash kernel/xaga/scripts/gki-reference.sh config
             JOBS="$JOBS" bash kernel/xaga/scripts/gki-reference.sh build
-            JOBS="$JOBS" RUBENS_LOCALVERSION="-android15-6-Aurora-DEV1-snow-4k" KBUILD_BUILD_USER=Snow KBUILD_BUILD_HOST=rubens bash kernel/xaga/scripts/gki-device-build.sh
+            JOBS="$JOBS" RUBENS_LOCALVERSION="-Aurora-DEV2-snow-4k" KBUILD_BUILD_USER=Snownights KBUILD_BUILD_HOST=FY-PC bash kernel/xaga/scripts/gki-device-build.sh
           fi
           ls -la out/gki-device/Module.symvers out/gki-device/arch/arm64/boot/Image
 
@@ -194,6 +194,19 @@ jobs:
             bash kernel/xaga/scripts/build-vendor-one.sh drivers/soc/mediatek \
             CONFIG_MTK_SOCINFO=m
           test -s kernel/kernel_device_modules-6.12/drivers/soc/mediatek/mtk-socinfo.ko
+          # IR blaster (mtk-pwm + mtk_irtx_pwm) and camera hardware FDVT (mtk_aie)
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" KBUILD_MODPOST_WARN=1 \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/mediatek/pwm \
+            CONFIG_MTK_PWM=m
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" KBUILD_MODPOST_WARN=1 \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/mediatek/irtx \
+            CONFIG_MTK_IRTX_PWM_SUPPORT=m
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" KBUILD_MODPOST_WARN=1 \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/media/platform/mtk-aie \
+            CONFIG_MTK_CAMERA_FD_ISP7S_ISP7SP=m
+          test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/pwm/mtk-pwm.ko
+          test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/irtx/mtk_irtx_pwm.ko
+          test -s kernel/kernel_device_modules-6.12/drivers/media/platform/mtk-aie/mtk_aie.ko
 
       - name: Build MT6895 external modules (GPU Mali r54, connectivity Wi-Fi/BT, NFC)
         run: |

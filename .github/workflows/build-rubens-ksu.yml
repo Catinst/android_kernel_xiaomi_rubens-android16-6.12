@@ -34,11 +34,11 @@ jobs:
           path: /tmp/pahole-1.28
           key: pahole-1.28-ubuntu2404-v1
 
-      - name: Restore gki-device-6.12.58-aurora-dev1-v1 cache
+      - name: Restore gki-device-6.12.58-aurora-dev2-v1 cache
         uses: actions/cache/restore@v4
         with:
           path: /tmp/gki-device-cache
-          key: gki-device-6.12.58-aurora-dev1-v1
+          key: gki-device-6.12.58-aurora-dev2-v1
 
       - name: Unpack gki-device & shallow checkout ACK 67fe3c9df146
         run: |
