@@ -291,3 +291,8 @@ mtk_gpu_power_throttling.ko
 mtk_apu_power_throttling.ko
 mtk_cg_peak_power_throttling.ko
 mtk-swpm.ko
+cpufreq_sugov_ext.ko
+scheduler.ko
+mtk_core_ctl.ko
+mtk_perf_ioctl.ko
+mtk_fpsgo_v3.ko
