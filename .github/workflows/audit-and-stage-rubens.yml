@@ -79,7 +79,7 @@ jobs:
               dropped = [l for l in lines if l not in pool]
               Path(dst).write_text("\n".join(kept) + "\n")
               print(f"{label} load list: {len(kept)} kept, {len(dropped)} dropped ({dropped})")
-          ' out/m1/modules out/m1/modules-load-normal.txt out/m1/modules-load-recovery.txt \
+          ' out/m1/modules kernel/rubens/modules-load-normal.txt kernel/rubens/modules-load-normal.txt \
             out/staged/modules.load out/staged/modules.load.recovery
 
           ls -la out/staged/
