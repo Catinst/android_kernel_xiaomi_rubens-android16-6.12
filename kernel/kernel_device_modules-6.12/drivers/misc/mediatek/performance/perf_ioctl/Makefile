@@ -33,8 +33,8 @@ ccflags-y += -I$(DEVICE_MODULES_PATH)/drivers/misc/mediatek/performance/fpsgo_v3
 # 属于源码移植工单，不阻塞开机（perf HAL 的 ioctl 只在用户态 perfmgr 用到）。
 # 规则先保留在下面，修好后去掉注释即可：
 #
-# obj-$(CONFIG_MTK_PERFORMANCE_MODULE) += mtk_perf_ioctl.o
-# mtk_perf_ioctl-y := perf_ioctl.o
+obj-$(CONFIG_MTK_PERFORMANCE_MODULE) += mtk_perf_ioctl.o
+mtk_perf_ioctl-y := perf_ioctl.o
 #
 obj-$(CONFIG_MTK_PERFORMANCE_MODULE) += mtk_ioctl_powerhal.o
 mtk_ioctl_powerhal-y := ioctl_powerhal.o

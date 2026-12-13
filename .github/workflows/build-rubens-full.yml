@@ -153,6 +153,18 @@ jobs:
               M="$PWD/kernel-6.12/$sub" KBUILD_MODPOST_WARN=1 -j"$JOBS" modules || true
             find "$PWD/kernel-6.12/$sub" -maxdepth 2 -name "*.ko" -exec cp -f {} "$OUT/gki-core-mods/" \;
           done
+          # ZRAM + ZSMALLOC (in-tree GKI modules; zram depends on zsmalloc)
+          echo "=== Building GKI in-tree zsmalloc + zram ==="
+          make -C "$PWD/kernel-6.12" O="$OUT" ARCH=arm64 "LLVM=$LLVM" LLVM_IAS=1 \
+            M="$PWD/kernel-6.12/mm" KBUILD_MODPOST_WARN=1 -j"$JOBS" modules || true
+          cp -f "$PWD/kernel-6.12/mm/zsmalloc.ko" "$OUT/gki-core-mods/"
+          make -C "$PWD/kernel-6.12" O="$OUT" ARCH=arm64 "LLVM=$LLVM" LLVM_IAS=1 \
+            M="$PWD/kernel-6.12/drivers/block/zram" \
+            KBUILD_EXTRA_SYMBOLS="$PWD/kernel-6.12/mm/Module.symvers" \
+            KBUILD_MODPOST_WARN=1 -j"$JOBS" modules
+          cp -f "$PWD/kernel-6.12/drivers/block/zram/zram.ko" "$OUT/gki-core-mods/"
+          test -s "$OUT/gki-core-mods/zsmalloc.ko"
+          test -s "$OUT/gki-core-mods/zram.ko"
           ls -la "$OUT/gki-core-mods/" "$OUT/external-cfg80211/"
 
       - name: Build full MT6895 vendor device modules (2 rounds)

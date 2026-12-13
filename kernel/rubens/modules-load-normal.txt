@@ -284,3 +284,10 @@ touch_boost.ko
 mtk_ioctl_touch_boost.ko
 mtk_cpu_power_throttling.ko
 mtk_md_power_throttling.ko
+zsmalloc.ko
+zram.ko
+lpm-gov-MHSP.ko
+mtk_gpu_power_throttling.ko
+mtk_apu_power_throttling.ko
+mtk_cg_peak_power_throttling.ko
+mtk-swpm.ko

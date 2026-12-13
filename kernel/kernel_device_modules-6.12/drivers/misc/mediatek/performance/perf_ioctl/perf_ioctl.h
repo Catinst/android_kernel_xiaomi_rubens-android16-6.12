@@ -26,6 +26,29 @@
 #include <linux/vmalloc.h>
 #include "fpsgo_frame_info.h"
 
+#ifndef RENDER_FW_INFO_DEFINED
+#define RENDER_FW_INFO_DEFINED
+struct render_fw_info {
+	int consumer_tgid;
+	int consumer_pid;
+	int producer_tgid;
+	int producer_pid;
+	int api;
+	int hwui;
+	int queue_SF;
+	int buffer_count;
+	int frame_type;
+	int boosting;
+	unsigned long long buffer_id;
+};
+
+struct render_fps_info {
+	int queue_fps;
+	int raw_target_fps;
+	int target_fps_diff;
+};
+#endif
+
 #define MAX_RENDER_NUM 10
 
 struct _FPSGO_PACKAGE {

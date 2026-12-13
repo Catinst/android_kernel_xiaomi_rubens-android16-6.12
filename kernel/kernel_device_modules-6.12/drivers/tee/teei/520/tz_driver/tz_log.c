@@ -224,8 +224,10 @@ int teei_log_fn(void *work)
 		}
 
 #if IS_ENABLED(CONFIG_MICROTRUST_TZ_LOG)
-		msleep(20);
+		msleep(100);
 		tz_driver_dump_logs(s);
+#else
+		wait_for_completion_interruptible_timeout(&teei_log_comp, HZ);
 #endif
 
 	}
