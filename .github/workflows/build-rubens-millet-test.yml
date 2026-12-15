@@ -1,0 +1,94 @@
+name: Build rubens 6.12.58 Millet Hotload Modules
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-millet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout rubens-6.12-kernel
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install minimal host deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex libssl-dev libelf-dev zstd kmod
+
+      - name: Restore cached LLVM 22.1.8
+        uses: actions/cache@v4
+        with:
+          path: /tmp/llvm-22.1.8
+          key: llvm-22.1.8-linux-x64-v1
+
+      - name: Link LLVM 22.1.8
+        run: |
+          sudo ln -sfn /tmp/llvm-22.1.8 /usr/lib/llvm-22
+          /usr/lib/llvm-22/bin/clang --version | head -2
+
+      - name: Checkout official ACK android16-6.12-2025-12_r1
+        run: |
+          mkdir -p kernel-6.12
+          git -C kernel-6.12 init
+          git -C kernel-6.12 remote add origin https://android.googlesource.com/kernel/common
+          git -C kernel-6.12 fetch --depth=1 origin 67fe3c9df146f5752b3cd5c69c8e0460221a8018
+          git -C kernel-6.12 checkout FETCH_HEAD
+          ln -sfn "$PWD/kernel-6.12" "$PWD/kernel/kernel-6.12"
+
+      - name: Restore cached GKI device output
+        id: cache-gki-device
+        uses: actions/cache@v4
+        with:
+          path: /tmp/gki-device-cache
+          key: gki-device-6.12.58-aurora-dev2-v1
+
+      - name: Unpack GKI device output
+        run: |
+          test "${{ steps.cache-gki-device.outputs.cache-hit }}" = "true"
+          mkdir -p out
+          tar -xf /tmp/gki-device-cache/gki-device.tar.zst -C out --zstd
+          ls -la out/gki-device/Module.symvers
+
+      - name: Build millet + millet_oem_cgroup modules
+        run: |
+          JOBS=$(nproc)
+          DM="$PWD/kernel/kernel_device_modules-6.12"
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/xiaomi/millet \
+            CONFIG_XIAOMI_MILLET_CORE=m \
+            CONFIG_XIAOMI_MILLET_HS=m \
+            CONFIG_XIAOMI_MILLET_SIG=m \
+            CONFIG_XIAOMI_MILLET_PKG=m \
+            CONFIG_XIAOMI_BINDER_GKI=m \
+            CONFIG_XIAOMI_MILLET_BINDER=m
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/xiaomi/millet_oem_cgroup \
+            CONFIG_XIAOMI_MILLET_OEM_CGROUP=m
+          mkdir -p out/millet-hotload
+          for ko in \
+            "$DM/drivers/misc/xiaomi/millet/millet_core.ko" \
+            "$DM/drivers/misc/xiaomi/millet/binder_gki.ko" \
+            "$DM/drivers/misc/xiaomi/millet/millet_binder.ko" \
+            "$DM/drivers/misc/xiaomi/millet/millet_hs.ko" \
+            "$DM/drivers/misc/xiaomi/millet/millet_pkg.ko" \
+            "$DM/drivers/misc/xiaomi/millet/millet_sig.ko" \
+            "$DM/drivers/misc/xiaomi/millet_oem_cgroup/millet_oem_cgroup.ko"; do
+            test -s "$ko"
+            /usr/lib/llvm-22/bin/llvm-strip --strip-debug "$ko" -o "out/millet-hotload/$(basename "$ko")"
+            /usr/sbin/modinfo -F vermagic,depends "out/millet-hotload/$(basename "$ko")" | sed "s|^|$(basename "$ko"): |"
+          done
+          ls -lh out/millet-hotload/
+
+      - name: Upload rubens-millet-hotload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rubens-millet-hotload
+          path: out/millet-hotload/*.ko
+          retention-days: 7
