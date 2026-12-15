@@ -59,18 +59,30 @@ jobs:
       - name: Build millet + millet_oem_cgroup modules
         run: |
           JOBS=$(nproc)
+          K="$PWD/kernel/kernel-6.12"
           DM="$PWD/kernel/kernel_device_modules-6.12"
-          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
-            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/xiaomi/millet \
+          OUT="$PWD/out/gki-device"
+          export PATH="/usr/lib/llvm-22/bin:$PATH"
+          export ARCH=arm64 LLVM=1 LLVM_IAS=1
+          KCFLAGS="-I$DM/include -I$DM/include/uapi -I$DM"
+
+          make -C "$K" O="$OUT" M="$DM/drivers/misc/xiaomi/millet" \
+            KCFLAGS="$KCFLAGS" -j"$JOBS" \
             CONFIG_XIAOMI_MILLET_CORE=m \
             CONFIG_XIAOMI_MILLET_HS=m \
             CONFIG_XIAOMI_MILLET_SIG=m \
             CONFIG_XIAOMI_MILLET_PKG=m \
             CONFIG_XIAOMI_BINDER_GKI=m \
-            CONFIG_XIAOMI_MILLET_BINDER=m
-          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
-            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/xiaomi/millet_oem_cgroup \
-            CONFIG_XIAOMI_MILLET_OEM_CGROUP=m
+            CONFIG_XIAOMI_MILLET_BINDER=m \
+            modules
+
+          EXTRA_SYMS=""
+          [ -f "$DM/drivers/misc/xiaomi/millet/Module.symvers" ] && EXTRA_SYMS="$DM/drivers/misc/xiaomi/millet/Module.symvers"
+          make -C "$K" O="$OUT" M="$DM/drivers/misc/xiaomi/millet_oem_cgroup" \
+            KCFLAGS="$KCFLAGS" KBUILD_EXTRA_SYMBOLS="$EXTRA_SYMS" -j"$JOBS" \
+            CONFIG_XIAOMI_MILLET_OEM_CGROUP=m \
+            modules
+
           mkdir -p out/millet-hotload
           for ko in \
             "$DM/drivers/misc/xiaomi/millet/millet_core.ko" \
