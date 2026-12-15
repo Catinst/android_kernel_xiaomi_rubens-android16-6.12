@@ -1236,8 +1236,10 @@ static int vdec_fmt_probe(struct platform_device *pdev)
 		fmt_debug(0, "clt_fmt[%d] %p", i, fmt->clt_fmt[i]);
 	}
 
-	if (IS_ERR_OR_NULL(fmt->clt_fmt[0]))
-		goto err_device;
+	if (IS_ERR_OR_NULL(fmt->clt_fmt[0])) {
+		ret = -EPROBE_DEFER;
+		goto err_cmdq;
+	}
 
 	cmdq_get_usage_cb(fmt->clt_fmt[0]->chan, cmdq_usage_cb_func);
 
@@ -1373,6 +1375,8 @@ static int vdec_fmt_probe(struct platform_device *pdev)
 	fmt_debug(0, "initialization completed");
 	return 0;
 
+err_cmdq:
+	device_destroy(fmt->fmt_class, fmt->fmt_devno);
 err_device:
 	class_destroy(fmt->fmt_class);
 err_add:

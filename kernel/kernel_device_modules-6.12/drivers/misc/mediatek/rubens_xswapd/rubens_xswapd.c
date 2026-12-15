@@ -25,6 +25,7 @@
 #include <linux/mmzone.h>
 #include <linux/module.h>
 #include <linux/rcupdate.h>
+#include <linux/refcount.h>
 #include <linux/sched.h>
 #include <linux/sched/signal.h>
 #include <linux/seq_file.h>
@@ -59,6 +60,7 @@
 
 struct rubens_mctrl {
 	struct rcu_head rcu;
+	refcount_t refs;
 	u64 score;
 	u64 level;
 	u64 max_bytes;
@@ -150,6 +152,12 @@ static struct rubens_xswapd_stats xstats;
 
 /* ==================== Per-memcg XArray mctrl helpers ==================== */
 
+static void mctrl_put(struct rubens_mctrl *mc)
+{
+	if (mc && refcount_dec_and_test(&mc->refs))
+		kfree_rcu(mc, rcu);
+}
+
 static struct rubens_mctrl *mctrl_get_or_alloc(struct mem_cgroup *memcg, gfp_t gfp)
 {
 	unsigned long id;
@@ -166,6 +174,8 @@ static struct rubens_mctrl *mctrl_get_or_alloc(struct mem_cgroup *memcg, gfp_t g
 
 	rcu_read_lock();
 	mc = xa_load(&mctrl_xa, id);
+	if (mc && !refcount_inc_not_zero(&mc->refs))
+		mc = NULL;
 	rcu_read_unlock();
 	if (mc)
 		return mc;
@@ -174,6 +184,8 @@ static struct rubens_mctrl *mctrl_get_or_alloc(struct mem_cgroup *memcg, gfp_t g
 	if (!mc)
 		return NULL;
 
+	/* 1 ref for mctrl_xa, 1 ref returned to caller */
+	refcount_set(&mc->refs, 2);
 	mc->score = 300;
 	mc->level = 0;
 	mc->max_bytes = 0;
@@ -184,7 +196,7 @@ static struct rubens_mctrl *mctrl_get_or_alloc(struct mem_cgroup *memcg, gfp_t g
 
 	spin_lock_irqsave(&mctrl_xa_lock, flags);
 	existing = xa_load(&mctrl_xa, id);
-	if (existing) {
+	if (existing && refcount_inc_not_zero(&existing->refs)) {
 		spin_unlock_irqrestore(&mctrl_xa_lock, flags);
 		kfree(mc);
 		return existing;
@@ -209,8 +221,7 @@ static void mctrl_erase_id(unsigned long id)
 	spin_lock_irqsave(&mctrl_xa_lock, flags);
 	mc = xa_erase(&mctrl_xa, id);
 	spin_unlock_irqrestore(&mctrl_xa_lock, flags);
-	if (mc)
-		kfree_rcu(mc, rcu);
+	mctrl_put(mc);
 }
 
 static void vh_mem_cgroup_css_offline_cb(void *data,
@@ -293,9 +304,11 @@ static unsigned long rubens_reclaim_memcg(struct mem_cgroup *memcg,
 		return 0;
 
 	lru_pages = memcg_target_lru_pages(memcg, type);
+	if (!lru_pages)
+		return 0;
 	if (!target_pages)
 		target_pages = lru_pages;
-	else if (lru_pages)
+	else
 		target_pages = min(target_pages, lru_pages);
 
 	target_pages = min(target_pages,
@@ -379,7 +392,7 @@ static void xswapd_run_cycle(void)
 	u32 zram_pct = 0;
 	u32 high_wm, zram_wm;
 	unsigned long target_pages, reclaimed = 0;
-	struct cgroup_subsys_state *pos = NULL;
+	struct cgroup_subsys_state *pos = NULL, *prev = NULL;
 
 	if (!READ_ONCE(xcfg.enable) || atomic_read(&module_dying))
 		return;
@@ -410,20 +423,28 @@ static void xswapd_run_cycle(void)
 		return;
 
 	rcu_read_lock();
-	while ((pos = css_next_descendant_pre(pos, &root_mem_cgroup->css)) != NULL) {
+	while ((pos = css_next_descendant_pre(prev, &root_mem_cgroup->css)) != NULL) {
 		struct mem_cgroup *memcg;
 		struct rubens_mctrl *mc;
 		u64 score;
 
-		if (pos == &root_mem_cgroup->css)
+		if (pos == &root_mem_cgroup->css) {
+			prev = pos;
 			continue;
-		if (!css_tryget_online(pos))
+		}
+		if (!css_tryget_online(pos)) {
+			prev = pos;
 			continue;
+		}
 
 		memcg = mem_cgroup_from_css(pos);
 		mc = xa_load(&mctrl_xa, mem_cgroup_id(memcg));
 		score = mc ? READ_ONCE(mc->score) : 300;
 		rcu_read_unlock();
+
+		if (prev && prev != &root_mem_cgroup->css)
+			css_put(prev);
+		prev = pos;
 
 		if (score >= XSWAPD_MIN_SCORE && !kthread_should_stop() &&
 		    !atomic_read(&module_dying)) {
@@ -433,16 +454,18 @@ static void xswapd_run_cycle(void)
 							  XSWAPD_DEFAULT_BATCH_PG);
 		}
 
-		css_put(pos);
-
 		avail_mb = si_mem_available() >> 8;
 		if (reclaimed >= target_pages || avail_mb >= high_wm ||
-		    kthread_should_stop() || atomic_read(&module_dying))
+		    kthread_should_stop() || atomic_read(&module_dying)) {
+			css_put(prev);
 			return;
+		}
 
 		rcu_read_lock();
 	}
 	rcu_read_unlock();
+	if (prev && prev != &root_mem_cgroup->css)
+		css_put(prev);
 }
 
 static int xswapd_thread_fn(void *data)
@@ -480,57 +503,69 @@ static int xswapd_thread_fn(void *data)
 static u64 mctrl_score_read(struct cgroup_subsys_state *css, struct cftype *cft)
 {
 	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	u64 v = mc ? READ_ONCE(mc->score) : 0;
 
-	return mc ? READ_ONCE(mc->score) : 0;
+	mctrl_put(mc);
+	return v;
 }
 
 static int mctrl_score_write(struct cgroup_subsys_state *css, struct cftype *cft, u64 val)
 {
-	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	struct rubens_mctrl *mc;
 
 	if (val > XSWAPD_MAX_SCORE)
 		return -EINVAL;
+	mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
 	if (!mc)
 		return -ENOMEM;
 	WRITE_ONCE(mc->score, val);
+	mctrl_put(mc);
 	return 0;
 }
 
 static u64 mctrl_level_read(struct cgroup_subsys_state *css, struct cftype *cft)
 {
 	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	u64 v = mc ? READ_ONCE(mc->level) : 0;
 
-	return mc ? READ_ONCE(mc->level) : 0;
+	mctrl_put(mc);
+	return v;
 }
 
 static int mctrl_level_write(struct cgroup_subsys_state *css, struct cftype *cft, u64 val)
 {
-	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	struct rubens_mctrl *mc;
 
 	if (val > 3)
 		return -EINVAL;
+	mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
 	if (!mc)
 		return -ENOMEM;
 	WRITE_ONCE(mc->level, val);
+	mctrl_put(mc);
 	return 0;
 }
 
 static u64 mctrl_max_read(struct cgroup_subsys_state *css, struct cftype *cft)
 {
 	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	u64 v = mc ? READ_ONCE(mc->max_bytes) : 0;
 
-	return mc ? READ_ONCE(mc->max_bytes) : 0;
+	mctrl_put(mc);
+	return v;
 }
 
 static int mctrl_max_write(struct cgroup_subsys_state *css, struct cftype *cft, u64 val)
 {
-	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	struct rubens_mctrl *mc;
 
 	if (val & (PAGE_SIZE - 1))
 		return -EINVAL;
+	mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
 	if (!mc)
 		return -ENOMEM;
 	WRITE_ONCE(mc->max_bytes, val);
+	mctrl_put(mc);
 	return 0;
 }
 
@@ -543,6 +578,7 @@ static int mctrl_name_show(struct seq_file *m, void *v)
 		spin_lock(&mc->name_lock);
 		strscpy(buf, mc->name, sizeof(buf));
 		spin_unlock(&mc->name_lock);
+		mctrl_put(mc);
 	}
 	seq_printf(m, "%s\n", buf);
 	return 0;
@@ -559,63 +595,76 @@ static ssize_t mctrl_name_write(struct kernfs_open_file *of, char *buf,
 	spin_lock(&mc->name_lock);
 	strscpy(mc->name, buf, sizeof(mc->name));
 	spin_unlock(&mc->name_lock);
+	mctrl_put(mc);
 	return nbytes;
 }
 
 static u64 mctrl_comp_ratio_read(struct cgroup_subsys_state *css, struct cftype *cft)
 {
 	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	u64 v = mc ? READ_ONCE(mc->comp_ratio) : 0;
 
-	return mc ? READ_ONCE(mc->comp_ratio) : 0;
+	mctrl_put(mc);
+	return v;
 }
 
 static int mctrl_comp_ratio_write(struct cgroup_subsys_state *css, struct cftype *cft, u64 val)
 {
-	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	struct rubens_mctrl *mc;
 
 	if (val > 100)
 		return -EINVAL;
+	mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
 	if (!mc)
 		return -ENOMEM;
 	WRITE_ONCE(mc->comp_ratio, val);
+	mctrl_put(mc);
 	return 0;
 }
 
 static u64 mctrl_wb_ratio_read(struct cgroup_subsys_state *css, struct cftype *cft)
 {
 	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	u64 v = mc ? READ_ONCE(mc->wb_ratio) : 0;
 
-	return mc ? READ_ONCE(mc->wb_ratio) : 0;
+	mctrl_put(mc);
+	return v;
 }
 
 static int mctrl_wb_ratio_write(struct cgroup_subsys_state *css, struct cftype *cft, u64 val)
 {
-	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	struct rubens_mctrl *mc;
 
 	if (val > 100)
 		return -EINVAL;
+	mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
 	if (!mc)
 		return -ENOMEM;
 	WRITE_ONCE(mc->wb_ratio, val);
+	mctrl_put(mc);
 	return 0;
 }
 
 static u64 mctrl_refault_ratio_read(struct cgroup_subsys_state *css, struct cftype *cft)
 {
 	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	u64 v = mc ? READ_ONCE(mc->refault_ratio) : 0;
 
-	return mc ? READ_ONCE(mc->refault_ratio) : 0;
+	mctrl_put(mc);
+	return v;
 }
 
 static int mctrl_refault_ratio_write(struct cgroup_subsys_state *css, struct cftype *cft, u64 val)
 {
-	struct rubens_mctrl *mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
+	struct rubens_mctrl *mc;
 
 	if (val > 100)
 		return -EINVAL;
+	mc = mctrl_get_or_alloc(mem_cgroup_from_css(css), GFP_KERNEL);
 	if (!mc)
 		return -ENOMEM;
 	WRITE_ONCE(mc->refault_ratio, val);
+	mctrl_put(mc);
 	return 0;
 }
 
@@ -676,6 +725,7 @@ static int mctrl_stat_show(struct seq_file *m, void *v)
 	seq_printf(m, "reclaimed : %lld\n",
 		   mc ? (long long)atomic64_read(&mc->reclaimed_pages) : 0LL);
 	seq_printf(m, "comp_pages: 0\nwb_pages  : 0\n");
+	mctrl_put(mc);
 	return 0;
 }
 
@@ -895,6 +945,7 @@ static ssize_t xswapd_reclaim_write(struct kernfs_open_file *of, char *buf,
 		if (!READ_ONCE(xcfg.enable) || !mc ||
 		    READ_ONCE(mc->score) < XSWAPD_MIN_SCORE) {
 			atomic64_inc(&xstats.reclaim_rejected);
+			mctrl_put(mc);
 			return -EPERM;
 		}
 	}
@@ -902,19 +953,29 @@ static ssize_t xswapd_reclaim_write(struct kernfs_open_file *of, char *buf,
 	buf = strim(buf);
 	if (sscanf(buf, "%lu %lu %lu", &type, &target_mb, &batch_mb) != 3) {
 		atomic64_inc(&xstats.invalid_requests);
+		mctrl_put(mc);
 		return -EINVAL;
 	}
 	if (type > 3 || target_mb < batch_mb) {
 		atomic64_inc(&xstats.invalid_requests);
+		mctrl_put(mc);
 		return -EINVAL;
 	}
+
+	/* Clamp MiB before converting to pages to prevent unsigned overflow */
+	if (target_mb > XSWAPD_MAX_TARGET_MB)
+		target_mb = XSWAPD_MAX_TARGET_MB;
+	if (batch_mb > (XSWAPD_MAX_BATCH_PG / XSWAPD_PAGES_PER_MB))
+		batch_mb = XSWAPD_MAX_BATCH_PG / XSWAPD_PAGES_PER_MB;
 
 	target_pages = target_mb * XSWAPD_PAGES_PER_MB;
 	batch_pages = batch_mb ? (batch_mb * XSWAPD_PAGES_PER_MB) : XSWAPD_DEFAULT_BATCH_PG;
 
 	atomic64_inc(&xstats.reclaim_requests);
-	if (mc)
+	if (mc) {
 		atomic64_inc(&mc->requests);
+		mctrl_put(mc);
+	}
 
 	rubens_reclaim_memcg(memcg, type, target_pages, batch_pages);
 	atomic64_inc(&xstats.reclaim_completed);
@@ -1158,7 +1219,7 @@ static void __exit rubens_xswapd_exit(void)
 	spin_lock_irqsave(&mctrl_xa_lock, flags);
 	xa_for_each(&mctrl_xa, idx, mc) {
 		xa_erase(&mctrl_xa, idx);
-		kfree_rcu(mc, rcu);
+		mctrl_put(mc);
 	}
 	spin_unlock_irqrestore(&mctrl_xa_lock, flags);
 	rcu_barrier();
