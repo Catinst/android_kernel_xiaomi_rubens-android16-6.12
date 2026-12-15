@@ -238,6 +238,21 @@ jobs:
             bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/mediatek/rubens_xswapd \
             CONFIG_RUBENS_XSWAPD=m
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/rubens_xswapd/rubens_xswapd.ko
+          # Xiaomi Millet freezer/tombstone 6.12 GKI modules (7 .ko)
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/xiaomi/millet \
+            CONFIG_XIAOMI_MILLET_CORE=m \
+            CONFIG_XIAOMI_MILLET_HS=m \
+            CONFIG_XIAOMI_MILLET_SIG=m \
+            CONFIG_XIAOMI_MILLET_PKG=m \
+            CONFIG_XIAOMI_BINDER_GKI=m \
+            CONFIG_XIAOMI_MILLET_BINDER=m
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/xiaomi/millet_oem_cgroup \
+            CONFIG_XIAOMI_MILLET_OEM_CGROUP=m
+          for mko in millet/millet_core.ko millet/binder_gki.ko millet/millet_binder.ko millet/millet_hs.ko millet/millet_pkg.ko millet/millet_sig.ko millet_oem_cgroup/millet_oem_cgroup.ko; do
+            test -s "kernel/kernel_device_modules-6.12/drivers/misc/xiaomi/$mko"
+          done
           # MT6895 APUSYS Midware 2.0 + apu_top (native NPU/MDLA)
           APUDIR=drivers/misc/mediatek/apusys
           DM="$PWD/kernel/kernel_device_modules-6.12"

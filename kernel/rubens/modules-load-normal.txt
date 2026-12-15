@@ -302,3 +302,10 @@ mtk_u_ether.ko
 mtk_usb_f_rndis.ko
 xhci-mtk-hcd.ko
 rubens_xswapd.ko
+millet_core.ko
+binder_gki.ko
+millet_binder.ko
+millet_hs.ko
+millet_pkg.ko
+millet_sig.ko
+millet_oem_cgroup.ko
