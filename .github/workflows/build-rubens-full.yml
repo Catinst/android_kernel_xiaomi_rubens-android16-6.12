@@ -233,6 +233,11 @@ jobs:
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/pwm/mtk-pwm.ko
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/irtx/mtk_irtx_pwm.ko
           test -s kernel/kernel_device_modules-6.12/drivers/media/platform/mtk-aie/mtk_aie.ko
+          # Open-source HyperOS 4 xswapd + mctrl memcg proactive ZRAM bridge
+          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
+            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/mediatek/rubens_xswapd \
+            CONFIG_RUBENS_XSWAPD=m
+          test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/rubens_xswapd/rubens_xswapd.ko
           # MT6895 APUSYS Midware 2.0 + apu_top (native NPU/MDLA)
           APUDIR=drivers/misc/mediatek/apusys
           DM="$PWD/kernel/kernel_device_modules-6.12"
