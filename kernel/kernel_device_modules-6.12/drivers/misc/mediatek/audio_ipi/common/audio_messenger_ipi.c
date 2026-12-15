@@ -65,18 +65,20 @@ static void audio_ipi_msg_dispatcher(int id, void *data, unsigned int len);
  */
 static bool mt6895_legacy_tasks;
 
-/* Stock 5.10 rubens audio_task.h has 31 tasks: 9=AUDPLAYBACK, 26..30=controllers */
+/* HyperOS 1/2 rubens HAL and DSP use 32 tasks: 9=AUDPLAYBACK, 26=SPATIALIZER, 27..31=controllers */
 unsigned int audio_ipi_hal_count(void)
 {
-	return mt6895_legacy_tasks ? 31 : TASK_SCENE_SIZE;
+	return mt6895_legacy_tasks ? 32 : TASK_SCENE_SIZE;
 }
 
 unsigned int audio_ipi_hal_task(unsigned int task)
 {
 	if (mt6895_legacy_tasks && task == 9)
 		return TASK_SCENE_AUDPLAYBACK;
-	if (mt6895_legacy_tasks && task >= 26 && task <= 30)
-		return TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A + task - 26;
+	if (mt6895_legacy_tasks && task == 26)
+		return TASK_SCENE_SPATIALIZER;
+	if (mt6895_legacy_tasks && task >= 27 && task <= 31)
+		return TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A + task - 27;
 	return task;
 }
 
@@ -87,9 +89,11 @@ static int task_to_firmware(unsigned int task)
 		return task;
 	if (task == TASK_SCENE_AUDPLAYBACK)
 		return 9;
+	if (task == TASK_SCENE_SPATIALIZER)
+		return 26;
 	if (task >= TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A &&
 	    task <= TASK_SCENE_AUDIO_CONTROLLER_CM4)
-		return 26 + task - TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A;
+		return 27 + task - TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A;
 	if (task <= TASK_SCENE_BLECALLUL && task != TASK_SCENE_DYNAMIC)
 		return task;
 	return -EOPNOTSUPP;
@@ -99,8 +103,10 @@ static unsigned int task_from_firmware(unsigned int task)
 {
 	if (task == 9)
 		return TASK_SCENE_AUDPLAYBACK;
-	if (task >= 26 && task <= 30)
-		return TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A + task - 26;
+	if (task == 26)
+		return TASK_SCENE_SPATIALIZER;
+	if (task >= 27 && task <= 31)
+		return TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A + task - 27;
 	return task <= TASK_SCENE_BLECALLUL ? task : TASK_SCENE_INVALID;
 }
 

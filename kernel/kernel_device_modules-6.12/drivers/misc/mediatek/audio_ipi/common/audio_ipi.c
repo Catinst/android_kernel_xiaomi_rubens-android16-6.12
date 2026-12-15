@@ -688,10 +688,10 @@ static int __init audio_ipi_init(void)
 		task_info->is_adsp = is_audio_use_adsp(dsp_id);
 		task_info->is_scp = is_audio_use_scp(dsp_id);
 		task_info->task_ctrl = get_audio_controller_task(dsp_id);
-		if (audio_ipi_hal_count() == 31 &&
+		if (audio_ipi_hal_count() == 32 &&
 		    task_info->task_ctrl >= TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A &&
 		    task_info->task_ctrl <= TASK_SCENE_AUDIO_CONTROLLER_CM4)
-			task_info->task_ctrl += 26 - TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A;
+			task_info->task_ctrl += 27 - TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A;
 	}
 
 	ret = misc_register(&audio_ipi_device);
