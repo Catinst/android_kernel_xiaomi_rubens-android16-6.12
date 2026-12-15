@@ -324,6 +324,43 @@ static int fg_sha256_auth(struct bq_fg_chip *bq, u8 *challenge, int length)
 {
     int ret = 0;
 
+    /*
+     * TI BQ27Z561 / BQ28Z610 store the computed SHA-256 digest directly in
+     * MACData (0x40) after the 300 ms wait. Calling fg_mac_read_block()
+     * re-writes 0x0000 to ALT_MAC (0x3E), clobbering the digest on BQ27Z561
+     * ("failed to checksum" -> ret=1 -> FFC_VOTER 2000 2A cap).
+     * Match stock rubens-s-oss direct MAC_DATA read while holding i2c_rw_lock.
+     */
+    if (bq->device_name == BQ_FG_BQ27Z561 || bq->device_name == BQ_FG_BQ28Z610) {
+        u8 data[2] = { 0x00, 0x00 };
+        u8 cksum_len[2];
+
+        mutex_lock(&bq->i2c_rw_lock);
+        ret = fg_write_block(bq, bq->regs[BQ_FG_REG_ALT_MAC], data, 2);
+        if (ret < 0)
+            goto ti_out;
+        msleep(2);
+
+        ret = fg_write_block(bq, bq->regs[BQ_FG_REG_MAC_DATA], challenge, length);
+        if (ret < 0)
+            goto ti_out;
+
+        cksum_len[0] = fg_checksum(challenge, length);
+        cksum_len[1] = length + 4;
+        ret = fg_write_block(bq, bq->regs[BQ_FG_REG_MAC_CHKSUM], cksum_len, 2);
+        if (ret < 0)
+            goto ti_out;
+
+        msleep(300);
+
+        ret = fg_read_block(bq, bq->regs[BQ_FG_REG_MAC_DATA], bq->digest, length);
+ti_out:
+        mutex_unlock(&bq->i2c_rw_lock);
+        if (ret < 0)
+            mca_log_err("%s failed TI sha256 auth, ret=%d\n", bq->log_tag, ret);
+        return ret;
+    }
+
     ret = fg_mac_write_block(bq, FG_MAC_CMD_CTRL_STATUS, challenge, length);
     if (ret) {
         mca_log_err("%s failed to write CTRL_STATUS ret=%d\n", bq->log_tag, ret);
