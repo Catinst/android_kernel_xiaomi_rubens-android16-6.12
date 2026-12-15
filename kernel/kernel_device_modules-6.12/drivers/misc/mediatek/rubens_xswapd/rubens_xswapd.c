@@ -327,7 +327,7 @@ static unsigned long rubens_reclaim_memcg(struct mem_cgroup *memcg,
 			break;
 		}
 		if (atomic_read(&module_dying) || signal_pending(current) ||
-		    kthread_should_stop())
+		    ((current->flags & PF_KTHREAD) && kthread_should_stop()))
 			break;
 		if (time_after(jiffies, deadline))
 			break;

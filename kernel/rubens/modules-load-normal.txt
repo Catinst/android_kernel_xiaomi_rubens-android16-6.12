@@ -287,7 +287,6 @@ mtk_cpu_power_throttling.ko
 mtk_md_power_throttling.ko
 zsmalloc.ko
 zram.ko
-rubens_xswapd.ko
 lpm-gov-MHSP.ko
 mtk_gpu_power_throttling.ko
 mtk_apu_power_throttling.ko
@@ -302,3 +301,4 @@ simtray.ko
 mtk_u_ether.ko
 mtk_usb_f_rndis.ko
 xhci-mtk-hcd.ko
+rubens_xswapd.ko
