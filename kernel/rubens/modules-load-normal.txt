@@ -254,6 +254,7 @@ mtk-ipesys-me.ko
 mtk_imgsys_v4l2.ko
 mtk_imgsys_cmdq_isp71.ko
 mtk_imgsys_isp71.ko
+fan53870.ko
 wl2868c.ko
 pda_drv_mt6895.ko
 camera_af_media.ko
@@ -296,3 +297,6 @@ scheduler.ko
 mtk_core_ctl.ko
 mtk_perf_ioctl.ko
 mtk_fpsgo_v3.ko
+simtray.ko
+mtk_u_ether.ko
+mtk_usb_f_rndis.ko
