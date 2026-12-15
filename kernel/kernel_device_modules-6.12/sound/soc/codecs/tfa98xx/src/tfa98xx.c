@@ -3429,6 +3429,23 @@ static int tfa98xx_parse_dt(struct device *dev, struct tfa98xx *tfa98xx,
 		dev_info(dev, "No reset GPIO provided, will not HW reset device\n");
 
 	tfa98xx->irq_gpio = of_get_named_gpio(np, "irq-gpio", 0);
+	if (tfa98xx->irq_gpio >= 0 && tfa98xx->i2c &&
+	    tfa98xx->i2c->addr == 0x35 &&
+	    of_machine_is_compatible("mediatek,MT6895")) {
+		struct of_phandle_args irq_args;
+
+		if (of_parse_phandle_with_args(np, "irq-gpio", "#gpio-cells",
+					       0, &irq_args) == 0) {
+			bool skip_spi1_clk = irq_args.args_count > 0 &&
+					     irq_args.args[0] == 25;
+			of_node_put(irq_args.np);
+			if (skip_spi1_clk) {
+				dev_info(dev,
+					 "Skipping irq-gpio pin 25 on 0x35 (shared with SPI1 eSE)\n");
+				tfa98xx->irq_gpio = -1;
+			}
+		}
+	}
 	if (tfa98xx->irq_gpio < 0)
 		dev_info(dev, "No IRQ GPIO provided.\n");
 	else
