@@ -3749,8 +3749,8 @@ ifeq ($(CONFIG_MTK_WIFI_SUPPORT_UDS_FWDL), y)
 endif
 
 ifeq ($(CFG_DRIVER_INITIAL_RUNNING_MODE),)
-    # RUBENS-PORT: Mode6 (NO_GROUP_MODE) initializes p2p0 Role FSM for p2p_no_group_iface=1 (MiShare).
-    ccflags-y += -DCFG_DRIVER_INITIAL_RUNNING_MODE=6
+    # RUBENS-PORT: Mode3 (RUNNING_P2P_AP_MODE) keeps p2p0 Role FSM (MiShare) and pre-creates ap0 for legacy libwifi-hal 5GHz SoftAp setCountryCode.
+    ccflags-y += -DCFG_DRIVER_INITIAL_RUNNING_MODE=3
 endif
 
 ifeq ($(CONFIG_SUPPORT_BF_CN_PRIV_CMD), y)
