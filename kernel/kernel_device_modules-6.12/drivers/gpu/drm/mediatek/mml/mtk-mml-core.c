@@ -616,9 +616,9 @@ static s32 command_make(struct mml_task *task, u32 pipe)
 
 			tile_wait = tile_idx;
 
-			call_cfg_op(path->mutex, wait_sof, task, &ccfg[i], tile_wait);
+			call_cfg_op(path->mutex, wait_sof, task, &ccfg[path->mutex_idx], tile_wait);
 			if (path->mutex2)
-				call_cfg_op(path->mutex2, wait_sof, task, &ccfg[i], tile_wait);
+				call_cfg_op(path->mutex2, wait_sof, task, &ccfg[path->mutex2_idx], tile_wait);
 
 			/* last tile needs wait again */
 			if (tile == tile_cnt - 1) {
@@ -635,9 +635,9 @@ static s32 command_make(struct mml_task *task, u32 pipe)
 				path->mutex2->config_ops->mutex(path->mutex2, task,
 								&ccfg[path->mutex2_idx]);
 
-			call_cfg_op(path->mutex, wait_sof, task, &ccfg[i], tile_idx);
+			call_cfg_op(path->mutex, wait_sof, task, &ccfg[path->mutex_idx], tile_idx);
 			if (path->mutex2)
-				call_cfg_op(path->mutex2, wait_sof, task, &ccfg[i], tile_idx);
+				call_cfg_op(path->mutex2, wait_sof, task, &ccfg[path->mutex2_idx], tile_idx);
 
 			for (i = 0; i < path->node_cnt; i++) {
 				comp = path->nodes[i].comp;
@@ -648,9 +648,9 @@ static s32 command_make(struct mml_task *task, u32 pipe)
 	}
 
 	/* force mutex path off */
-	call_cfg_op(path->mutex, mutex_off, task, &ccfg[i]);
+	call_cfg_op(path->mutex, mutex_off, task, &ccfg[path->mutex_idx]);
 	if (path->mutex2)
-		call_cfg_op(path->mutex2, mutex_off, task, &ccfg[i]);
+		call_cfg_op(path->mutex2, mutex_off, task, &ccfg[path->mutex2_idx]);
 
 	for (i = 0; i < path->node_cnt; i++) {
 		comp = path->nodes[i].comp;

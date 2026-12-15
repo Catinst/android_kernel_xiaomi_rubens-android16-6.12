@@ -3778,8 +3778,9 @@ static void cmdq_pkt_err_irq_dump(struct cmdq_pkt *pkt)
 		}
 	}
 
-	cmdq_util_helper->dump_smi();
-	if (client)
+	if (cmdq_util_helper->dump_smi)
+		cmdq_util_helper->dump_smi();
+	if (client && cmdq_util_helper->dump_error_irq_debug)
 		cmdq_util_helper->dump_error_irq_debug(client->chan);
 
 	if (inst) {
