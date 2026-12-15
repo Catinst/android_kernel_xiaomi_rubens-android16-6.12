@@ -1167,6 +1167,7 @@ static void __exit rubens_xswapd_exit(void)
 module_init(rubens_xswapd_init);
 module_exit(rubens_xswapd_exit);
 
+MODULE_IMPORT_NS(MINIDUMP);
 MODULE_LICENSE("GPL v2");
 MODULE_AUTHOR("Snownights");
 MODULE_DESCRIPTION("Open-source GKI 6.12 xswapd/mctrl memcg proactive swap bridge");
