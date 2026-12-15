@@ -157,6 +157,7 @@ mtk-devinfo.ko
 mtk-socinfo.ko
 mtk-mmdvfs-ftrace.ko
 mtu3_xaga.ko
+xhci-mtk-hcd.ko
 mux_switch.ko
 rt_pd_manager.ko
 extcon-mtk-usb.ko
