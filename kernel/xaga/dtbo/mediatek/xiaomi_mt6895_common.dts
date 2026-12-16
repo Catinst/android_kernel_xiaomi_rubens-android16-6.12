@@ -192,8 +192,7 @@
 			capacity-dmips-mhz = <380>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu1: cpu@001 {
@@ -206,8 +205,7 @@
 			capacity-dmips-mhz = <380>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu2: cpu@002 {
@@ -220,8 +218,7 @@
 			capacity-dmips-mhz = <380>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu3: cpu@003 {
@@ -234,8 +231,7 @@
 			capacity-dmips-mhz = <380>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_l &clusteroff_l &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu4: cpu@100 {
@@ -248,8 +244,7 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu5: cpu@101 {
@@ -262,8 +257,7 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu6: cpu@102 {
@@ -276,8 +270,7 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 
 		cpu7: cpu@200 {
@@ -290,8 +283,7 @@
 			capacity-dmips-mhz = <1024>;
 			#cooling-cells = <2>;
 			cpu-idle-states = <&cpuoff_b &clusteroff_b &mcusysoff
-						&system_mem &system_pll &system_bus
-						&s2idle>;
+						&system_mem &system_pll &system_bus>;
 		};
 		cpu-map {
 
@@ -394,6 +386,13 @@
 				exit-latency-us = <2800>;
 				min-residency-us = <4000>;
 			};
+			/*
+			 * Disabled while CONFIG_MTK_LOW_POWER_MODULE=n:
+			 * Without mtk-lpm-plat-v1's lpm_s2idle_barrier(), cpuidle
+			 * governors (menu/teo/MHSP) can pick 0x01011f01 during normal
+			 * runtime when no timer is pending (KTIME_MAX > 4295s),
+			 * triggering BL31 SUSPEND_POWER_OFF -> gpueb.c:217 EL3 panic.
+			 */
 			s2idle: s2idle {
 				compatible = "arm,idle-state";
 				arm,psci-suspend-param = <0x01011f01>;
@@ -401,6 +400,7 @@
 				entry-latency-us = <10000>;
 				exit-latency-us = <10000>;
 				min-residency-us = <4294967295>;
+				status = "disabled";
 			};
 		};
 

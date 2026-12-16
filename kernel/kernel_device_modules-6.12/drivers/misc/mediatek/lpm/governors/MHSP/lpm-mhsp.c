@@ -28,6 +28,8 @@
 #include <lpm_module.h>
 
 static bool traces_registered;
+static struct pm_qos_request lpm_s2idle_qos_req;
+static bool lpm_s2idle_qos_active;
 #if IS_ENABLED(CONFIG_MTK_CPU_RETENTION_SUPPORT)
 static bool reten_enable;
 #endif
@@ -707,6 +709,12 @@ static int gov_select(struct cpuidle_driver *drv, struct cpuidle_device *dev,
 	for (i = 0; i < drv->state_count; i++) {
 		struct cpuidle_state *s = &drv->states[i];
 
+		if (!strcmp(s->name, "s2idle") ||
+		    s->target_residency == UINT_MAX) {
+			disable_state_count++;
+			continue;
+		}
+
 		if (dev->states_usage[i].disable) {
 			disable_state_count++;
 			continue;
@@ -1051,9 +1059,37 @@ static void lpm_gov_enabled(void)
 	}
 }
 
+static void __init lpm_s2idle_barrier_init(void)
+{
+	struct cpuidle_driver *drv = cpuidle_get_driver();
+	int i;
+
+	if (!drv || drv->state_count < 2)
+		return;
+
+	for (i = 1; i < drv->state_count; i++) {
+		struct cpuidle_state *s = &drv->states[i];
+
+		if (!strcmp(s->name, "s2idle") ||
+		    s->target_residency == UINT_MAX) {
+			unsigned int block_us =
+				(s->exit_latency + drv->states[i - 1].exit_latency) / 2;
+
+			if (block_us >= s->exit_latency && s->exit_latency > 0)
+				block_us = s->exit_latency - 1;
+			cpu_latency_qos_add_request(&lpm_s2idle_qos_req, (s32)block_us);
+			lpm_s2idle_qos_active = true;
+			pr_info("[mtk-gov] s2idle barrier active: cap=%u us (blocks state %d:%s)\n",
+				block_us, i, s->name);
+			return;
+		}
+	}
+}
+
 static int __init mtk_cpuidle_gov_init(void)
 {
 	lpm_gov_enabled();
+	lpm_s2idle_barrier_init();
 	cpuhp_setup_state(CPUHP_AP_ONLINE_DYN, "mtk-cpu-lpm",
 			  lpm_online_cpu, lpm_offline_cpu);
 	lpm_gov_fs_init();
@@ -1062,6 +1098,10 @@ static int __init mtk_cpuidle_gov_init(void)
 
 static void __exit mtk_cpuidle_gov_exit(void)
 {
+	if (lpm_s2idle_qos_active) {
+		cpu_latency_qos_remove_request(&lpm_s2idle_qos_req);
+		lpm_s2idle_qos_active = false;
+	}
 }
 
 module_init(mtk_cpuidle_gov_init);
