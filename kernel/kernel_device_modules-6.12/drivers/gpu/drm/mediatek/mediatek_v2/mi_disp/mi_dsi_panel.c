@@ -1819,6 +1819,7 @@ int mi_dsi_panel_set_disp_param(struct mtk_dsi *dsi, struct disp_feature_ctl *ct
 	struct disp_feature_ctl *ctl_temp = NULL;
 	struct drm_crtc *crtc = NULL;
 	struct mtk_drm_crtc *mtk_crtc = NULL;
+	int bl_val = -1;
 
 	if (!dsi || !ctl) {
 		pr_err("NULL dsi or ctl\n");
@@ -2229,6 +2230,7 @@ int mi_dsi_panel_set_disp_param(struct mtk_dsi *dsi, struct disp_feature_ctl *ct
 		mtk_crtc->has_aod_layer = ctl_temp->feature_val;
 		break;
 	case DISP_FEATURE_BACKLIGHT:
+		bl_val = ctl_temp->feature_val;
 		break;
 	default:
 		DISP_ERROR("invalid feature argument: %d\n", ctl_temp->feature_id);
@@ -2237,6 +2239,18 @@ int mi_dsi_panel_set_disp_param(struct mtk_dsi *dsi, struct disp_feature_ctl *ct
 
 	kfree(ctl_temp);
 	mutex_unlock(&dsi->dsi_lock);
+	if (bl_val >= 0) {
+		unsigned int hw_bl = bl_val ?
+			max(1U, min((unsigned int)bl_val, 16383U) >> 2) : 0U;
+
+		rc = mtk_drm_setbacklight(crtc, hw_bl, 0,
+					  (0X1 << SET_BACKLIGHT_LEVEL), 1);
+		if (!rc) {
+			mutex_lock(&dsi->dsi_lock);
+			mi_cfg->last_bl_level = bl_val;
+			mutex_unlock(&dsi->dsi_lock);
+		}
+	}
 	return rc;
 }
 

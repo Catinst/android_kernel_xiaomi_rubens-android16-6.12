@@ -682,7 +682,7 @@ int audio_ipi_dma_free(const uint8_t task,
  * =============================================================================
  */
 
-int audio_ipi_dma_alloc_region(const uint8_t task,
+int audio_ipi_dma_alloc_region(uint8_t task,
 			       const uint32_t ap_to_dsp_size,
 			       const uint32_t dsp_to_ap_size)
 {
@@ -699,7 +699,10 @@ int audio_ipi_dma_alloc_region(const uint8_t task,
 	int i = 0;
 
 	uint8_t task_ctrl = TASK_SCENE_INVALID;
-	uint32_t dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
+	uint32_t dsp_id;
+
+	task = audio_ipi_task_to_slot(task);
+	dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
 
 	if (dsp_id >= NUM_OPENDSP_TYPE) {
 		pr_info("dsp_id(%u) invalid. return", dsp_id);
@@ -823,7 +826,7 @@ int audio_ipi_dma_alloc_region(const uint8_t task,
 }
 
 
-int audio_ipi_dma_free_region(const uint8_t task)
+int audio_ipi_dma_free_region(uint8_t task)
 {
 	struct audio_region_t *region = NULL;
 
@@ -836,7 +839,10 @@ int audio_ipi_dma_free_region(const uint8_t task)
 	int i = 0;
 
 	uint8_t task_ctrl = TASK_SCENE_INVALID;
-	uint32_t dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
+	uint32_t dsp_id;
+
+	task = audio_ipi_task_to_slot(task);
+	dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
 
 	if (dsp_id >= NUM_OPENDSP_TYPE) {
 		pr_info("dsp_id(%u) invalid!!!", dsp_id);
@@ -1230,7 +1236,7 @@ static int audio_region_drop(uint32_t dsp_id,
 }
 
 
-int audio_ipi_dma_write_region(const uint8_t task,
+int audio_ipi_dma_write_region(uint8_t task,
 			       const void *data_buf,
 			       uint32_t data_size,
 			       uint32_t *write_idx)
@@ -1238,7 +1244,10 @@ int audio_ipi_dma_write_region(const uint8_t task,
 	struct audio_region_t *region = NULL;
 
 	int ret = 0;
-	uint32_t dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
+	uint32_t dsp_id;
+
+	task = audio_ipi_task_to_slot(task);
+	dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
 
 	if (task >= audio_ipi_hal_count()) {
 		pr_info("task: %d", task);
@@ -1280,7 +1289,7 @@ int audio_ipi_dma_write_region(const uint8_t task,
 }
 
 
-int audio_ipi_dma_read_region(const uint8_t task,
+int audio_ipi_dma_read_region(uint8_t task,
 			      void *data_buf,
 			      uint32_t data_size,
 			      uint32_t read_idx)
@@ -1288,7 +1297,10 @@ int audio_ipi_dma_read_region(const uint8_t task,
 	struct audio_region_t *region = NULL;
 
 	int ret = 0;
-	uint32_t dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
+	uint32_t dsp_id;
+
+	task = audio_ipi_task_to_slot(task);
+	dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
 
 	if (task >= audio_ipi_hal_count()) {
 		pr_info("task: %d", task);
@@ -1329,7 +1341,7 @@ int audio_ipi_dma_read_region(const uint8_t task,
 }
 
 
-int audio_ipi_dma_drop_region(const uint8_t task,
+int audio_ipi_dma_drop_region(uint8_t task,
 			      uint32_t drop_size,
 			      uint32_t read_idx)
 
@@ -1337,7 +1349,10 @@ int audio_ipi_dma_drop_region(const uint8_t task,
 	struct audio_region_t *region = NULL;
 
 	int ret = 0;
-	uint32_t dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
+	uint32_t dsp_id;
+
+	task = audio_ipi_task_to_slot(task);
+	dsp_id = audio_get_dsp_id(audio_ipi_hal_task(task));
 
 	if (task >= audio_ipi_hal_count())
 		return -EOVERFLOW;

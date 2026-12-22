@@ -873,10 +873,15 @@ int mtk_drm_ioctl_pq_proxy(struct drm_device *dev, void *data, struct drm_file *
 		in_size = max(ksize, usize);
 		out_size = min(ksize, usize);
 	}
-	if (in_size > PQ_MAX_DATA_SIZE_EXT || out_size > PQ_MAX_DATA_SIZE_EXT) {
-		PQ_ERR("%s cmd %d max(%d, %d) is over %d\n",
-			__func__, cmd, ksize, usize, PQ_MAX_DATA_SIZE_EXT);
-		return -1;
+	{
+		uint32_t max_data_size = (cmd == PQ_COLOR_SET_PQINDEX) ?
+			20480 : PQ_MAX_DATA_SIZE_EXT;
+
+		if (in_size > max_data_size || out_size > max_data_size) {
+			PQ_ERR("%s cmd %d max(%d, %d) is over %d\n",
+				__func__, cmd, ksize, usize, max_data_size);
+			return -1;
+		}
 	}
 	if (usize != ksize && ksize != 0)
 		DDPMSG("[E][PQ] %s cmd %d usize %d, ksize %d not match!\n", __func__, cmd, usize, ksize);

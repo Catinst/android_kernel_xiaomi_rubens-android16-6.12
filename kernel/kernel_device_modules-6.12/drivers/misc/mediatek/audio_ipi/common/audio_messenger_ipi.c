@@ -82,6 +82,18 @@ unsigned int audio_ipi_hal_task(unsigned int task)
 	return task;
 }
 
+uint8_t audio_ipi_task_to_slot(uint8_t task)
+{
+	if (!mt6895_legacy_tasks || task < 32)
+		return task;
+	if (task == TASK_SCENE_AUDPLAYBACK)
+		return 9;
+	if (task >= TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A &&
+	    task <= TASK_SCENE_AUDIO_CONTROLLER_CM4)
+		return 27 + (task - TASK_SCENE_AUDIO_CONTROLLER_HIFI3_A);
+	return task;
+}
+
 
 static int task_to_firmware(unsigned int task)
 {

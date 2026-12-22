@@ -1534,6 +1534,12 @@ static int vdec_vcp_get_param(unsigned long h_vdec,
 		get_dpb_size(inst, out);
 		break;
 
+	case GET_PARAM_FRAME_INTERVAL:
+		if (!out)
+			return -EINVAL;
+		*(unsigned int *)out = 33333;
+		break;
+
 	case GET_PARAM_CROP_INFO:
 		get_crop_info(inst, out);
 		break;
