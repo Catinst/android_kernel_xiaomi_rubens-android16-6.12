@@ -18,7 +18,7 @@
  * =============================================================================
  */
 
-#define MAX_IPI_MSG_BUF_SIZE     (112) /* SHARE_BUF_SIZE - 16 */
+#define MAX_IPI_MSG_BUF_SIZE     (240) /* Match ADSP DSP_MSG_BUFFER_SIZE (256 - 16); userspace ioctl uses exact msg_len */
 #define IPI_MSG_HEADER_SIZE      (16)
 #define MAX_IPI_MSG_PAYLOAD_SIZE (MAX_IPI_MSG_BUF_SIZE - IPI_MSG_HEADER_SIZE)
 #if IS_ENABLED(CONFIG_SND_SOC_MTK_AUTO_AUDIO_DSP)
