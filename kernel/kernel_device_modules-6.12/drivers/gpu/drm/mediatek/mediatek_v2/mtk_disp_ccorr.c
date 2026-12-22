@@ -508,9 +508,13 @@ void disp_ccorr_notify_backlight_changed(struct mtk_ddp_comp *comp, int bl_1024,
 	struct pq_common_data *pq_data = mtk_crtc->pq_data;
 	struct mtk_disp_ccorr *ccorr_data = comp_to_ccorr(comp);
 	struct mtk_disp_ccorr_primary *primary_data = ccorr_data->primary_data;
+	bool bl_changed;
+	int old_bl;
 
 	mutex_lock(&primary_data->bl_lock);
-	primary_data->old_pq_backlight = primary_data->pq_backlight;
+	old_bl = primary_data->pq_backlight;
+	bl_changed = (old_bl != bl_1024);
+	primary_data->old_pq_backlight = old_bl;
 	primary_data->pq_backlight = bl_1024;
 	primary_data->pq_panel_nits = panel_nits;
 	mutex_unlock(&primary_data->bl_lock);
@@ -528,8 +532,15 @@ void disp_ccorr_notify_backlight_changed(struct mtk_ddp_comp *comp, int bl_1024,
 			mtk_crtc_check_trigger(mtk_crtc, true, need_lock);
 			DDPINFO("%s: trigger refresh when backlight changed", __func__);
 		}
+	} else if (atomic_read(&rubens_ccorr_silky_active)) {
+		if (bl_changed) {
+			atomic_set(&primary_data->ccorr_get_irq, 1);
+			wake_up_interruptible(&primary_data->ccorr_get_irq_wq);
+			if (primary_data->relay_state != 0 || old_bl == 0 || bl_1024 == 0)
+				mtk_crtc_check_trigger(mtk_crtc, true, need_lock);
+		}
 	} else {
-		if (primary_data->old_pq_backlight == 0 || bl_1024 == 0) {
+		if (old_bl == 0 || bl_1024 == 0) {
 
 			mtk_crtc_check_trigger(mtk_crtc, true, need_lock);
 			DDPINFO("%s: trigger refresh when backlight ON/Off", __func__);
