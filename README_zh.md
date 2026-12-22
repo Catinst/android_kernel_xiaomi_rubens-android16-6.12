@@ -10,11 +10,11 @@
   <img src="https://img.shields.io/badge/SoC-MediaTek%20MT6895-orange" alt="MediaTek MT6895" />
   <img src="https://img.shields.io/badge/Toolchain-Clang%2022.1.8%20%7C%20Rust%201.82.0-lightgrey" alt="Clang 22.1.8" />
   <img src="https://img.shields.io/badge/SELinux-Enforcing-brightgreen" alt="SELinux Enforcing" />
-  <img src="https://img.shields.io/badge/Stage--1%20Modules-311%20%2F%20311%20(0%20Errors)-success" alt="311/311 Modules" />
+  <img src="https://img.shields.io/badge/Stage--1%20Modules-313%20%2F%20313%20(0%20Errors)-success" alt="313/313 Modules" />
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
-面向 **Redmi K50**（`rubens` / `22041211AC`，天玑 8100 / `MT6895`）的 Android GKI **6.12** 内核与厂商模块源码树（**Aurora Kernel `DEV2`**）。基于官方 AOSP ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / **KMI 6**）构建，完整通过官方 STG ABI 校验，不破坏 GKI 核心 ABI，原生运行于 **`SELinux Enforcing`**。
+面向 **Redmi K50**（`rubens` / `22041211AC`，天玑 8100 / `MT6895`）的 Android GKI **6.12** 内核与厂商模块源码树（**Aurora Kernel `R1`**）。基于官方 AOSP ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / **KMI 6**）构建，完整通过官方 STG ABI 校验，不破坏 GKI 核心 ABI，原生运行于 **`SELinux Enforcing`**。
 
 ---
 
@@ -25,10 +25,10 @@
 | **适配机型** | Redmi K50（`rubens` / `22041211AC`） |
 | **平台芯片** | MediaTek 天玑 8100（`MT6895Z/TCZA`，ARM64） |
 | **内核基线** | 官方 ACK [`android16-6.12-2025-12_r1`](https://android.googlesource.com/kernel/common/+/67fe3c9df146f5752b3cd5c69c8e0460221a8018) — Linux **6.12.58** / **KMI 6** |
-| **内核版本** | `6.12.58-Aurora-DEV2-snow-4k`（通过 STG ABI 校验，完整保留 BTF 与 CFI） |
+| **内核版本** | `6.12.58-Aurora-R1`（`Snownights@FengYing`，通过 STG ABI 校验，完整保留 BTF 与 CFI） |
 | **工具链** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
-| **Root 与安全** | 外置 LKM **KernelSU 3.3.x**（UAPI 7），原生 **`SELinux Enforcing`** |
-| **模块覆盖率** | **311 / 311** 一阶段模块（`audit-modules.py` 严格审计：`0 errors`、`0 unresolved weak imports`） |
+| **Root 与安全** | 外置 LKM **KernelSU 3.3.2**（UAPI 7），原生 **`SELinux Enforcing`** |
+| **模块覆盖率** | **313 / 313** 一阶段模块（`audit-modules.py` 严格审计：`0 errors`、`0 unresolved weak imports`） |
 | **已验证系统** | HyperOS 4（`OS4.0.5.0` / Android 17 SDK 37）与 HyperOS 2（`OS2.0.208.0` / Android 15 SDK 35） |
 | **设备树方案** | 平台基座 `xiaomi_mt6895_common.dtb` + 保留原厂 `dtbo` / `lk`（同步维护可叠加的 `rubens.dtbo`） |
 
@@ -40,17 +40,17 @@
 
 | 子系统 / 功能 | 状态 | 关键移植与修复说明 |
 |---|---|---|
-| **冷启动与系统底座** | ✅ 正常 | `sys.boot_completed=1` 全自动进桌面；KernelSU UAPI 7 自动挂载 Mali r54p1（Vulkan 1.3）；内置 `mtk-wdt` `reboot-mode`（恢复 `adb reboot bootloader`）；补齐 `mtk-socinfo` `/sys/devices/soc0` |
+| **冷启动与系统底座** | ✅ 正常 | `sys.boot_completed=1` 全自动进桌面；KernelSU 3.3.2（UAPI 7）自动挂载 Mali r54p1（Vulkan 1.3）；内置 `mtk-wdt` `reboot-mode`（恢复 `adb reboot bootloader`）；补齐 `Hardware : MT6895`、`soc0/machine=MT6895`、`mtk-dvfsrc-devfreq` 与 `rubens_fpsgo_compat`（Scene V1–V3 兼容） |
 | **2K / 1080P 120Hz OLED** | ✅ 正常 | 移植三星 `panel-l11a-38-0a-0a-dsc-cmd`（CMD+DSC）；修复 `DSI_PHY_LCPAT=0x55`、首帧 `EVENT_STREAM_EOF`、60↔120Hz 切频 `EVENT_TE` 守卫及 HWC 分辨率模式校验 |
-| **PQ 色彩 / DC / 背景模糊** | ✅ 正常 | 补回 `mtk_drm_plane` 透明通道修复控制中心模糊；桥接 5.10 联发科 PQ DRM IOCTL 与双管线 CCORR（原色/生动/自定义色温/原彩正常）；恢复 L11A 低亮度 DC CRC 回调 |
+| **PQ 色彩 / DC / 背景模糊** | ✅ 正常 | 补回 `mtk_drm_plane` 透明通道修复控制中心模糊；桥接 5.10 联发科 PQ DRM IOCTL 与双管线 CCORR；**DCfix1 + DCfix2** 同包 GCE 同步下发 CRC+DBV 并对齐原厂丝滑低亮度 `hw_bl` 曲线（`led=40..200 → hw_bl=46`，彻底根治低亮度 DC 偏红） |
 | **触控与侧边指纹** | ✅ 正常 | 移植 ST `L11a_fts_spi` + `xiaomi_touch`（双击亮屏正常）；适配 Goodix `gf_spi_tee` / `fpc1022_tee`，1 MB TEEI 共享内存 + `CPU 7` 大核绑定（完整录入 ~15 秒，亮屏解锁 ~65 ms） |
 | **四摄相机与手电筒** | ✅ 正常 | 完整移植 K50 四摄（`imx582`/`s5k4h7`/`gc02m1`/`imx596`）、5 份 EEPROM、修复 IMX582 PDAF `496+gap2+1004` 布局、`wl2868c`、ISP 7.1（`mt6895-camera`/`imgsys`/`ccusys`）、硬件 FDVT（`mtk_aie`）、`dw9800v` 与 `ktd2687` 闪光灯，专业模式已验证 |
 | **硬件视频编解码** | ✅ 正常 | 移植 MT6895 5.10 V4L2 `mtk-vcodec-mt6895`（`/dev/video0` 解码、`/dev/video1` 编码，支持 4K H.264/HEVC）并对齐 VCP 邮箱；修复 `vdec_fmt_driver.c` 错误路径 `device_destroy()` UAF 与 `-EPROBE_DEFER` |
 | **67W 快充与双向 USB** | ✅ 正常 | 双 `sc8551` 电荷泵 + **双批次电量计兼容**（**`NFG1000B`** 与 **TI `BQ27Z561`** 修复 `ALT_MAC` SHA-256 认证覆写，实测快充电流可达 ~9.3 A）；恢复 `mi_thermal_interface`；修复双向 USB 拔插与 MTP 截断，启用 **USB 3.0 OTG (`xhci-mtk-hcd`)** |
-| **5G / Wi-Fi / 蓝牙 / NFC / GPS / 红外** | ✅ 正常 | 5G 基带（`ccci_dpmaif` / `ccci_ccif`）、切换 K50 `b_t` 固件 flavor 并修复 P2P 扫描竞态（Wi-Fi、热点、蓝牙、小米互传正常）、GPS（`gps_drv_dl_v050`）、NFC（`nxp_i2c`）、红外遥控（`mtk_irtx_pwm`） |
-| **音频 / 马达 / 传感器 / NPU** | ✅ 正常 | 双 `tfa9874` 外放、杜比全景声与听筒/录音 `VAUD18` LDO；`aw86927` 线性马达 VBAT 补偿；SCP 5.10 邮箱与 `elliptic` 超声接近传感器；原生启用 MT6895 **APUSYS Midware 2.0 + `apu_top`** NPU |
+| **5G / Wi-Fi / 蓝牙 / NFC / GPS / 红外** | ✅ 正常 | 5G 基带（`ccci_dpmaif` / `ccci_ccif`）+ **MD1c EMI-MPU V2**（`GIC 266` 中断应答治基带 `0x3104`）、切换 K50 `b_t` 固件 flavor 并修复 P2P 扫描竞态（Wi-Fi、5 GHz 热点 `ap0`、蓝牙、小米互传正常）、GPS（`gps_drv_dl_v050`）、NFC（`nxp_i2c` + `p73` eSE 门卡）、红外遥控（`mtk_irtx_pwm`） |
+| **音频 / 马达 / 传感器 / NPU** | ✅ 正常 | 双 `tfa9874` 外放、杜比全景声、32 项 ADSP IPI DMA 表与听筒/录音 `VAUD18` LDO；`aw86927` 线性马达 VBAT 补偿；SCP 5.10 邮箱与 `elliptic` 超声接近传感器；原生启用 MT6895 **APUSYS Midware 2.0 + `apu_top`** NPU |
 | **HyperOS 4 内存与墓碑** | ✅ 正常 | 纯开源 GKI 兼容 **`rubens_xswapd`**（基于 XArray 的 memcg 主动 ZRAM 回收与 `mctrl` 桥接，不破 KMI 6）；完整移植 **7 个 Xiaomi Millet 墓碑模块**（`millet_core`、`binder_gki`、`millet_binder`、`millet_hs`、`millet_pkg`、`millet_sig`、`millet_oem_cgroup`，Netlink 协议 30） |
-| **电源与 EL3 稳定性** | ✅ 已修复 | 修复 UFS 休眠 SMC 与供电模式；在 `xiaomi_mt6895_common.dts` 与 `lpm-mhsp.c` 落地 **`s2idle` (`0x01011f01`) 双保险防护**，根治无 `mtk-lpm-plat-v1` 屏障时 cpuidle 误入 BL31 `SUSPEND_POWER_OFF` 引发的 `gpueb.c:217` EL3 断言随机重启，同时完整保留其余 6 级安全深睡态 |
+| **电源与 EL3 稳定性** | ✅ 已修复 | 修复 UFS 休眠 SMC 与供电模式；**WDT1** 在 `suspend_late`/`resume_early` 暂停 31 秒启动看门狗保障自然深睡（`s2idle`）不触发 HWT；在 `xiaomi_mt6895_common.dts` 与 `lpm-mhsp.c` 落地 **`s2idle` (`0x01011f01`) 双保险防护**，根治 cpuidle 误入 BL31 `SUSPEND_POWER_OFF` 引发的 `gpueb.c:217` EL3 断言随机重启，同时完整保留其余 6 级安全深睡态 |
 
 ### 已知限制
 
@@ -65,7 +65,7 @@
 
 ```text
 android_kernel_xiaomi_rubens-android16-6.12/
-├── .github/workflows/                 # GitHub Actions CI（GKI、311 全量模块、ELF 审计、DTBO、KSU）
+├── .github/workflows/                 # GitHub Actions CI（GKI、313 全量模块、ELF 审计、DTBO、KSU）
 ├── kernel/
 │   ├── kernel-6.12 -> ../kernel-6.12  # 指向官方 ACK android16-6.12 源码的符号链接（不进本仓库 git）
 │   ├── kernel_device_modules-6.12/    # MTK / 小米 6.12 厂商设备模块（含 rubens_xswapd、Millet 墓碑等）
