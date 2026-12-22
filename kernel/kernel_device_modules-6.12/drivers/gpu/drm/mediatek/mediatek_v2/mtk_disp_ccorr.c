@@ -61,6 +61,7 @@
 	max : ((val <= min) ? min : val))
 
 static struct drm_device *g_drm_dev;
+atomic_t rubens_ccorr_silky_active = ATOMIC_INIT(0);
 
 static int disp_ccorr_write_coef_reg(struct mtk_ddp_comp *comp,
 	struct cmdq_pkt *handle, int lock);
@@ -726,6 +727,15 @@ int disp_ccorr_cfg_set_ccorr(struct mtk_ddp_comp *comp,
 				ccorr_config->silky_bright_flag);
 			mtk_leds_brightness_set(connector_id,
 				ccorr_config->FinalBacklight, 0, (0X01<<SET_BACKLIGHT_LEVEL));
+		}
+	} else if (ccorr_config->silky_bright_flag == 1 &&
+		   ccorr_config->FinalBacklight > 0) {
+		if (!atomic_xchg(&rubens_ccorr_silky_active, 1)) {
+			pr_info("[RUBENS-SILKY] ccorr silky active, sync bl=%d\n",
+				ccorr_config->FinalBacklight);
+			mtk_leds_brightness_set(connector_id,
+				ccorr_config->FinalBacklight, 0,
+				(0X01 << SET_BACKLIGHT_LEVEL));
 		}
 	}
 

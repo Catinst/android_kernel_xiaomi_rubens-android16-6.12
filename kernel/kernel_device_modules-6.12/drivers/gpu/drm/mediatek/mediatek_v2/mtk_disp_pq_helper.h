@@ -6,6 +6,7 @@
 #ifndef _MTK_DISP_PQ_HELPER_H_
 #define _MTK_DISP_PQ_HELPER_H_
 
+#include <linux/atomic.h>
 #include "mtk_disp_pq_device.h"
 #include "mtk_disp_vidle.h"
 
@@ -83,5 +84,6 @@ int disp_pq_proxy_virtual_set_hw_relay(struct drm_crtc *crtc, void *data, int si
 int disp_pq_proxy_virtual_get_pq_caps(struct drm_crtc *crtc,
 	unsigned int cmd, void *data, unsigned int size);
 void disp_pq_path_sel_set(struct mtk_drm_crtc *mtk_crtc, struct cmdq_pkt *handle);
+extern atomic_t rubens_ccorr_silky_active;
 
 #endif /* _MTK_DISP_PQ_HELPER_H_ */

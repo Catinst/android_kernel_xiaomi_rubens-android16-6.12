@@ -583,14 +583,35 @@ int led_brightness_changed_event_to_aal(struct notifier_block *nb, unsigned long
 			disp_aal_notify_backlight_changed(comp, trans_level, -1,
 				led_conf->cdev.max_brightness, 1);
 		} else {
-			trans_level = (
-				led_conf->max_hw_brightness
-				* led_conf->cdev.brightness
-				+ (led_conf->cdev.max_brightness / 2))
-				/ led_conf->cdev.max_brightness;
-			if (led_conf->cdev.brightness != 0 &&
-				trans_level == 0)
-				trans_level = 1;
+			if (atomic_read(&rubens_ccorr_silky_active) &&
+			    led_conf->cdev.max_brightness == 16383 &&
+			    led_conf->max_hw_brightness == 4095) {
+				int led = led_conf->cdev.brightness;
+
+				/* Match rubens /vendor/etc/cust_silky_brightness.xml
+				 * when legacy 5.10 PQ scales CCORR0 for led=40..199
+				 * (preventing double-dimming with DC 0x92 CRC).
+				 */
+				if (led <= 0)
+					trans_level = 0;
+				else if (led < 40)
+					trans_level = 6;
+				else if (led <= 200)
+					trans_level = 46;
+				else
+					trans_level = min_t(int,
+						46 + DIV_ROUND_UP((led - 200) * 4049, 16183),
+						led_conf->max_hw_brightness);
+			} else {
+				trans_level = (
+					led_conf->max_hw_brightness
+					* led_conf->cdev.brightness
+					+ (led_conf->cdev.max_brightness / 2))
+					/ led_conf->cdev.max_brightness;
+				if (led_conf->cdev.brightness != 0 &&
+					trans_level == 0)
+					trans_level = 1;
+			}
 
 			disp_aal_notify_backlight_changed(comp, trans_level, -1,
 				led_conf->max_hw_brightness, 1);
