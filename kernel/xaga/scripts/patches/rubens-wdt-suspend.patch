@@ -1,0 +1,100 @@
+--- a/drivers/watchdog/watchdog_dev.c
++++ b/drivers/watchdog/watchdog_dev.c
+@@ -1004,9 +1004,97 @@
+ 	.fops		= &watchdog_fops,
+ };
+ 
++#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_DEVICE_MODULES_MEDIATEK_WATCHDOG_MODULE)
++/*
++ * Rubens R3: the vendor module has no sleep callbacks. Its boot watchdog
++ * counts through suspend while the core's CLOCK_MONOTONIC timer does not.
++ * Use the existing driver's operations, keeping the vendor ramdisk intact.
++ * Only the infinite, kernel-owned boot heartbeat is eligible.
++ */
++static bool rubens_boot_pm = true;
++module_param_named(rubens_boot_pm, rubens_boot_pm, bool, 0444);
++MODULE_PARM_DESC(rubens_boot_pm, "Pause MT6895 boot watchdog in system suspend");
++
++/* Private watchdog_core_data status bit, protected by wd_data->lock. */
++#define _WDOG_RUBENS_PAUSED 3
++
++static int rubens_wdt_suspend_late(struct device *dev)
++{
++	struct watchdog_core_data *data = container_of(dev, struct watchdog_core_data, dev);
++	struct watchdog_device *wdd;
++	int ret = 0;
++
++	if (!rubens_boot_pm || !handle_boot_enabled || !dev->parent ||
++	    strcmp(dev_name(dev->parent), "1c007000.watchdog"))
++		return 0;
++
++	mutex_lock(&data->lock);
++	wdd = data->wdd;
++	if (!wdd || strcmp(wdd->info->identity, "mtk-wdt") ||
++	    !wdd->ops->stop || !wdd->ops->start || !wdd->ops->ping ||
++	    !watchdog_hw_running(wdd) || watchdog_active(wdd) ||
++	    test_bit(_WDOG_DEV_OPEN, &data->status) ||
++	    test_bit(WDOG_NO_WAY_OUT, &wdd->status) ||
++	    test_bit(WDOG_NO_PING_ON_SUSPEND, &wdd->status) ||
++	    data->open_deadline != KTIME_MAX || wdd->timeout != 31 ||
++	    wdd->pretimeout || wdd->min_hw_heartbeat_ms)
++		goto out;
++
++	/* A queued worker takes this lock and rechecks HW_RUNNING. */
++	ret = wdd->ops->stop(wdd);
++	if (ret || watchdog_hw_running(wdd)) {
++		ret = ret ?: -EBUSY;
++		goto out;
++	}
++	set_bit(_WDOG_RUBENS_PAUSED, &data->status);
++	hrtimer_cancel(&data->timer);
++	dev_info(dev, "rubens R3: boot WDT paused\n");
++out:
++	mutex_unlock(&data->lock);
++	return ret;
++}
++
++static int rubens_wdt_resume_early(struct device *dev)
++{
++	struct watchdog_core_data *data = container_of(dev, struct watchdog_core_data, dev);
++	struct watchdog_device *wdd;
++	int ret = 0;
++
++	mutex_lock(&data->lock);
++	wdd = data->wdd;
++	if (!wdd || !test_bit(_WDOG_RUBENS_PAUSED, &data->status))
++		goto out;
++
++	/* Also called on suspend rollback. Never claim userspace ownership. */
++	ret = wdd->ops->start(wdd);
++	if (!ret && watchdog_hw_running(wdd)) {
++		clear_bit(_WDOG_RUBENS_PAUSED, &data->status);
++		/* Reload after enabling and re-arm the core's half-timeout timer. */
++		ret = __watchdog_ping(wdd);
++	} else {
++		ret = ret ?: -EIO;
++	}
++	if (ret)
++		dev_crit(dev, "rubens R3: boot WDT restore failed: %d\n", ret);
++	else
++		dev_info(dev, "rubens R3: boot WDT restarted\n");
++out:
++	mutex_unlock(&data->lock);
++	return ret;
++}
++
++static const struct dev_pm_ops rubens_wdt_pm_ops = {
++	.suspend_late = rubens_wdt_suspend_late,
++	.resume_early = rubens_wdt_resume_early,
++};
++#endif
++
+ static const struct class watchdog_class = {
+ 	.name =		"watchdog",
+ 	.dev_groups =	wdt_groups,
++#if defined(CONFIG_PM_SLEEP) && defined(CONFIG_DEVICE_MODULES_MEDIATEK_WATCHDOG_MODULE)
++	.pm =		&rubens_wdt_pm_ops,
++#endif
+ };
+ 
+ /*

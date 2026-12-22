@@ -113,7 +113,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/gki-device-cache
-          key: gki-device-6.12.58-aurora-dev2-v1
+          key: gki-device-6.12.58-aurora-r1-v1
 
       - name: Restore cached GKI device output if available
         if: ${{ inputs.stage == 'rubens-drivers' && steps.cache-gki-device.outputs.cache-hit == 'true' }}
@@ -134,7 +134,7 @@ jobs:
         if: ${{ (inputs.stage == 'gki-device' || inputs.stage == 'rubens-drivers') && steps.cache-gki-device.outputs.cache-hit != 'true' }}
         run: |
           JOBS=$(nproc)
-          JOBS="$JOBS" RUBENS_LOCALVERSION="-Aurora-DEV2-snow-4k" KBUILD_BUILD_USER=Snownights KBUILD_BUILD_HOST=FY-PC bash kernel/xaga/scripts/gki-device-build.sh
+          JOBS="$JOBS" RUBENS_LOCALVERSION="-Aurora-R1" KBUILD_BUILD_USER=Snownights KBUILD_BUILD_HOST=FengYing bash kernel/xaga/scripts/gki-device-build.sh
           python3 kernel/xaga/scripts/gki-abi-check.py --out out/gki-device
 
       - name: Save GKI device cache archive for fast future driver builds
@@ -159,7 +159,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: /tmp/gki-device-cache
-          key: gki-device-6.12.58-aurora-dev2-v1
+          key: gki-device-6.12.58-aurora-r1-v1
 
       - name: Build rubens-specific 6.12 drivers (panel-l11a, xiaomi_touch, fts_touch_spi)
         if: ${{ inputs.stage == 'rubens-drivers' }}

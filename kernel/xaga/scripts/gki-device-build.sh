@@ -32,7 +32,7 @@ PY
 KCONFIG_EXT_PREFIX="$WS/kernel/kernel_device_modules-6.12/" \
 make -C "$WS/kernel-6.12" O="$OUT" ARCH=arm64 "LLVM=$LLVM" \
   LOCALVERSION="" \
-  KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-Snownights}" KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-FY-PC}" \
+  KBUILD_BUILD_USER="${KBUILD_BUILD_USER:-Snownights}" KBUILD_BUILD_HOST="${KBUILD_BUILD_HOST:-FengYing}" \
   "RUSTC=$RUSTC" "BINDGEN=$BINDGEN" -j"${JOBS:-16}" Image modules
 echo "Built kernelrelease: $(cat "$OUT/include/config/kernel.release" 2>/dev/null || true)"
 cat "$OUT/include/generated/compile.h" 2>/dev/null || true

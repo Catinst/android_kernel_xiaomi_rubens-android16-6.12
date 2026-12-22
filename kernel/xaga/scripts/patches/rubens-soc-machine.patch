@@ -1,0 +1,29 @@
+--- a/drivers/base/soc.c
++++ b/drivers/base/soc.c
+@@ -15,6 +15,7 @@
+ #include <linux/sys_soc.h>
+ #include <linux/err.h>
+ #include <linux/glob.h>
++#include <linux/string.h>
+ 
+ static DEFINE_IDA(soc_ida);
+ 
+@@ -85,6 +86,18 @@
+ 	else
+ 		return -EINVAL;
+ 
++	/*
++	 * On rubens the DT model duplicates the chip SKU in both fields.
++	 * Report the platform name to userspace profile selectors, keeping
++	 * soc_id and the in-kernel soc_device_match() data unchanged.
++	 */
++	if (attr == &dev_attr_machine && soc_dev->soc_dev_num == 0 &&
++	    output && !strcmp(output, "MT6895Z/TCZA") &&
++	    soc_dev->attr->family && !strcmp(soc_dev->attr->family, "Mediatek") &&
++	    soc_dev->attr->soc_id && !strcmp(soc_dev->attr->soc_id, output) &&
++	    of_machine_is_compatible("mediatek,MT6895"))
++		output = "MT6895";
++
+ 	return sysfs_emit(buf, "%s\n", output);
+ }
+ 

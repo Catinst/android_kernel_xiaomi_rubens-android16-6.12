@@ -142,7 +142,13 @@ int mtkfb_is_force_partial_roi(void);
 int mtkfb_force_partial_y_offset(void);
 int mtkfb_force_partial_height(void);
 
+struct drm_panel;
 int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg, bool blocking);
+/* prepare runs under the normal commit/CRTC locks; it must not sleep or send. */
+int mtk_ddic_dsi_send_cmd_prepared(struct drm_panel *panel,
+	struct mtk_ddic_dsi_msg *cmd_msg,
+	int (*prepare)(struct mtk_ddic_dsi_msg *cmd_msg, void *data),
+	void (*complete)(int status, void *data), void *data);
 int mtk_ddic_dsi_read_cmd(struct mtk_ddic_dsi_msg *cmd_msg);
 int mtk_mbrain2disp_register_hrt_cb(hrt_notify_callback func);
 int mtk_mbrain2disp_unregister_hrt_cb(hrt_notify_callback func);

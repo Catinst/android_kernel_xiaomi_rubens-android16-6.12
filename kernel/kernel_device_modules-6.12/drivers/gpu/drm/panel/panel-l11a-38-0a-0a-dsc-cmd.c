@@ -54,6 +54,13 @@
 #include "../mediatek/mediatek_v2/mtk_corner_pattern/mtk_data_hw_roundedpattern_fhd_l11a_r.h"
 #endif
 #include <linux/atomic.h>
+#include "l11a_dc.h"
+
+/* Supplied by the matching DCfix mediatek-drm module. */
+int mtk_ddic_dsi_send_cmd_prepared(struct drm_panel *panel,
+	struct mtk_ddic_dsi_msg *cmd_msg,
+	int (*prepare)(struct mtk_ddic_dsi_msg *, void *),
+	void (*complete)(int, void *), void *data);
 
 #define DATA_RATE		1360
 #define MODE0_FPS		60
@@ -78,7 +85,6 @@ static char bl_tb0[] = {0x51, 0x3, 0xff};
 static const char *panel_name = "panel_name=dsi_l11a_38_0a_0a_dsc_cmd";
 static atomic_t doze_enable = ATOMIC_INIT(0);
 static int gDcThreshold = 450;
-static bool gDcEnable = false;
 static char oled_wp_cmdline[16] = {0};
 static u8 id1 = 0;
 
@@ -123,6 +129,12 @@ struct l11a_lcm {
 	int gir_status;
 	int spr_status;
 	int crc_level;
+	/* Normal requests only, serialized by the display commit/CRTC locks. */
+	unsigned int dc_requested_level;
+	bool dc_requested_valid;
+	bool dc_was_used;
+	atomic_t dc_aod_generation;
+	bool dc_aod_exit_done;
 };
 
 static inline struct l11a_lcm *panel_to_lcm(struct drm_panel *panel)
@@ -606,6 +618,7 @@ static int lcm_disable(struct drm_panel *panel)
 {
 	struct l11a_lcm *ctx = panel_to_lcm(panel);
 
+	ctx->dc_requested_valid = false;
 	if (!ctx->enabled)
 		return 0;
 
@@ -624,6 +637,9 @@ static int lcm_unprepare(struct drm_panel *panel)
 	struct l11a_lcm *ctx = panel_to_lcm(panel);
 
 	pr_info("%s\n", __func__);
+	ctx->dc_requested_valid = false;
+	atomic_inc(&ctx->dc_aod_generation);
+	ctx->dc_aod_exit_done = false;
 	if (!ctx->prepared)
 		return 0;
 
@@ -1164,6 +1180,9 @@ static int panel_ext_reset(struct drm_panel *panel, int on)
 {
 	struct l11a_lcm *ctx = panel_to_lcm(panel);
 
+	ctx->dc_requested_valid = false;
+	atomic_inc(&ctx->dc_aod_generation);
+	ctx->dc_aod_exit_done = false;
 	ctx->reset_gpio =
 		devm_gpiod_get(ctx->dev, "reset", GPIOD_OUT_HIGH);
 	if (IS_ERR(ctx->reset_gpio)) {
@@ -1181,35 +1200,49 @@ static int lcm_setbacklight_cmdq(void *dsi, dcs_write_gce cb,
 	void *handle, unsigned int level)
 {
 	char bl_tb[] = {0x51, 0x07, 0xff};
-
+	struct l11a_dc_packet packet;
 	struct mtk_dsi *mtk_dsi = (struct mtk_dsi *)dsi;
 	struct drm_panel *panel = mtk_dsi->panel;
 	struct l11a_lcm *ctx;
+	unsigned int i;
+	bool dc;
 
 	if (!panel) {
 		pr_err("%s: panel is NULL\n", __func__);
 		return -1;
 	}
 	ctx = panel_to_lcm(panel);
+	if (!cb)
+		return -EINVAL;
+	if (atomic_read(&doze_enable) || !READ_ONCE(ctx->prepared)) {
+		ctx->dc_requested_valid = false;
+		return 0;
+	}
+	level = min(level, 4095U);
+	ctx->dc_requested_level = level;
+	ctx->dc_requested_valid = true;
+	dc = READ_ONCE(ctx->dc_status);
+	if (dc)
+		WRITE_ONCE(ctx->dc_was_used, true);
 
 	if (level) {
 		bl_tb0[1] = (level >> 8) & 0xFF;
 		bl_tb0[2] = level & 0xFF;
 	}
 
-	if (gDcEnable && level && level < gDcThreshold)
-		level = gDcThreshold;
-
-	bl_tb[1] = (level >> 8) & 0xFF;
-	bl_tb[2] = level & 0xFF;
-	if (!cb)
-		return -1;
-	if (atomic_read(&doze_enable)) {
-		pr_info("%s: Return it when aod on, %d %d %d!\n", __func__, level, bl_tb[1], bl_tb[2]);
-		return 0;
+	if (dc || READ_ONCE(ctx->dc_was_used)) {
+		/* CRC and DBV belong to this target and this same GCE packet. */
+		l11a_dc_build(&packet, level, dc);
+		for (i = 0; i < packet.count; ++i)
+			cb(dsi, handle, packet.cmd[i], packet.len[i]);
+		ctx->crc_level = dc && level ? packet.gain : 0;
+		pr_info("%s dcfix req=%u dbv=%u crc=%u dc=%d\n", __func__,
+			level, packet.dbv, packet.gain, dc);
+	} else {
+		bl_tb[1] = (level >> 8) & 0xff;
+		bl_tb[2] = level & 0xff;
+		cb(dsi, handle, bl_tb, ARRAY_SIZE(bl_tb));
 	}
-	pr_info("%s %d %d %d\n", __func__, level, bl_tb[1], bl_tb[2]);
-	cb(dsi, handle, bl_tb, ARRAY_SIZE(bl_tb));
 	return 0;
 }
 
@@ -1402,6 +1435,7 @@ static void lcm_panel_init(struct drm_panel *panel)
 		pr_info("%s: panel has been prepared, nothing to do!\n", __func__);
 		goto err;
 	}
+	ctx->dc_requested_valid = false;
 
 	if (ctx->dynamic_fps == 120) {
 		if (init_setting_wqhd[FPS_INIT_INDEX].cmd == 0x60)
@@ -1513,188 +1547,161 @@ static void __maybe_unused panel_set_dc_backlight(struct drm_panel *panel, int b
 	}
 }
 
-static int panel_set_doze_brightness(struct drm_panel *panel, int doze_brightness)
-{
+enum l11a_aod_stage {
+	L11A_AOD_FIRST,
+	L11A_AOD_SECOND,
+	L11A_AOD_NORMAL,
+	L11A_AOD_FINISH,
+};
+
+struct l11a_aod_request {
 	struct l11a_lcm *ctx;
+	unsigned int generation;
+	int brightness;
+	enum l11a_aod_stage stage;
+	bool p0;
+	unsigned char payload[6][4];
+};
 
-	int ret;
-	char level2_key_enable_cmd0[] = {0xF0, 0x5A, 0x5A};
-	char aod_hbm_control[] = {0x53, 0x24};
-	char update_cmd2[] = {0xF7, 0x0F};
-	char level2_key_disable_cmd3[] = {0xF0, 0xA5, 0xA5};
-	char backlight_h[] = {0x51, 0x07, 0xFF};
-	char backlight_l[] = {0x51, 0x00, 0xAA};
-	char backlight_ll[] = {0x51, 0x00, 0x80};
-	char aod2normal_tb[] = {0x53, 0x28};
-	char display_on_tb[] = {0x29, 0x00};
+static void l11a_aod_add(struct mtk_ddic_dsi_msg *msg,
+	struct l11a_aod_request *request, const unsigned char *cmd, unsigned int len)
+{
+	unsigned int i = msg->tx_cmd_num++;
 
-	struct mtk_ddic_dsi_msg cmd_msg = {
-		.channel = 1,
-		.flags = 2,
-		.tx_cmd_num = 4,
-	};
+	memcpy(request->payload[i], cmd, len);
+	msg->type[i] = len > 2 ? 0x39 : 0x15;
+	msg->tx_buf[i] = request->payload[i];
+	msg->tx_len[i] = len;
+}
 
-	if (!panel) {
-		pr_err("invalid params\n");
-		return -1;
+static int l11a_prepare_aod(struct mtk_ddic_dsi_msg *msg, void *data)
+{
+	struct l11a_aod_request *request = data;
+	struct l11a_lcm *ctx = request->ctx;
+	static const unsigned char unlock[] = {0xf0, 0x5a, 0x5a};
+	static const unsigned char lock[] = {0xf0, 0xa5, 0xa5};
+	static const unsigned char update[] = {0xf7, 0x0f};
+	static const unsigned char on[] = {0x29, 0x00};
+	static const unsigned char normal[] = {0x53, 0x28};
+	static const unsigned char zero[] = {0x51, 0x00, 0x00};
+	unsigned char aod[] = {0x53, 0x24};
+	unsigned char bl[] = {0x51, 0x00, 0x80};
+	int doze;
+
+	/* Each delayed stage belongs to one AOD entry, checked under display locks. */
+	if (!READ_ONCE(ctx->prepared) ||
+	    request->generation != (unsigned int)atomic_read(&ctx->dc_aod_generation))
+		return 1;
+	doze = atomic_read(&doze_enable);
+	if (!doze)
+		return 1;
+	if (request->stage == L11A_AOD_FINISH) {
+		ctx->doze_brightness_state = request->brightness;
+		return 1;
 	}
-
-	ctx = panel_to_lcm(panel);
-	if (ctx->doze_brightness_state == doze_brightness) {
-		pr_info("%s skip same doze_brightness set:%d\n", __func__, doze_brightness);
+	msg->channel = 1;
+	msg->flags = 2;
+	msg->tx_cmd_num = 0;
+	if (request->stage == L11A_AOD_NORMAL) {
+		/* Same actual DDIC exit as panel_doze_disable; publish only on success. */
+		l11a_aod_add(msg, request, unlock, sizeof(unlock));
+		l11a_aod_add(msg, request, normal, sizeof(normal));
+		l11a_aod_add(msg, request, zero, sizeof(zero));
+		l11a_aod_add(msg, request, update, sizeof(update));
+		l11a_aod_add(msg, request, lock, sizeof(lock));
+		l11a_aod_add(msg, request, on, sizeof(on));
 		return 0;
 	}
-
-	lcm_get_panel_id(ctx);
-
-	pr_info("%s+ doze_brightness:%d\n", __func__, doze_brightness);
-
-	cmd_msg.type[0] = ARRAY_SIZE(level2_key_enable_cmd0) > 2 ? 0x39 : 0x15;
-	cmd_msg.tx_buf[0] = level2_key_enable_cmd0;
-	cmd_msg.tx_len[0] = ARRAY_SIZE(level2_key_enable_cmd0);
-
-	cmd_msg.type[1] = ARRAY_SIZE(aod_hbm_control) > 2 ? 0x39 : 0x15;
-	cmd_msg.tx_buf[1] = aod_hbm_control;
-	cmd_msg.tx_len[1] = ARRAY_SIZE(aod_hbm_control);
-
-	if (DOZE_TO_NORMAL == doze_brightness) {
-		atomic_set(&doze_enable, 0);
-		goto exit;
-	}
-
-	if (!lcm_panel_is_p0()) {
-		cmd_msg.type[2] = ARRAY_SIZE(backlight_ll) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[2] = backlight_ll;
-		cmd_msg.tx_len[2] = ARRAY_SIZE(backlight_ll);
-
-		cmd_msg.type[3] = ARRAY_SIZE(update_cmd2) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[3] = update_cmd2;
-		cmd_msg.tx_len[3] = ARRAY_SIZE(update_cmd2);
-
-		cmd_msg.type[4] = ARRAY_SIZE(level2_key_disable_cmd3) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[4] = level2_key_disable_cmd3;
-		cmd_msg.tx_len[4] = ARRAY_SIZE(level2_key_disable_cmd3);
-
-		if (atomic_read(&doze_enable) == 1)
-			atomic_set(&doze_enable, 2);
-
-		cmd_msg.tx_cmd_num = 5;
-
+	if (request->stage == L11A_AOD_FIRST) {
+		if (request->p0)
+			aod[1] = 0x25;
+		l11a_aod_add(msg, request, unlock, sizeof(unlock));
+		l11a_aod_add(msg, request, aod, sizeof(aod));
+		if (!request->p0)
+			l11a_aod_add(msg, request, bl, sizeof(bl));
+		l11a_aod_add(msg, request, update, sizeof(update));
+		l11a_aod_add(msg, request, lock, sizeof(lock));
+		if (request->p0 && doze == 1)
+			l11a_aod_add(msg, request, on, sizeof(on));
+	} else if (request->p0) {
+		l11a_aod_add(msg, request, unlock, sizeof(unlock));
+		l11a_aod_add(msg, request, aod, sizeof(aod));
+		l11a_aod_add(msg, request, update, sizeof(update));
+		l11a_aod_add(msg, request, lock, sizeof(lock));
 	} else {
-		aod_hbm_control[1] = 0x25;
-
-		cmd_msg.type[2] = ARRAY_SIZE(update_cmd2) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[2] = update_cmd2;
-		cmd_msg.tx_len[2] = ARRAY_SIZE(update_cmd2);
-
-		cmd_msg.type[3] = ARRAY_SIZE(level2_key_disable_cmd3) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[3] = level2_key_disable_cmd3;
-		cmd_msg.tx_len[3] = ARRAY_SIZE(level2_key_disable_cmd3);
-
-		if (atomic_read(&doze_enable) == 1) {
-			cmd_msg.type[4] = ARRAY_SIZE(display_on_tb) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[4] = display_on_tb;
-			cmd_msg.tx_len[4] = ARRAY_SIZE(display_on_tb);
-			cmd_msg.tx_cmd_num = 5;
-			atomic_set(&doze_enable, 2);
-		} else {
-			cmd_msg.tx_cmd_num = 4;
-		}
+		bl[1] = request->brightness == DOZE_BRIGHTNESS_HBM ? 0x07 : 0x00;
+		bl[2] = request->brightness == DOZE_BRIGHTNESS_HBM ? 0xff : 0xaa;
+		l11a_aod_add(msg, request, bl, sizeof(bl));
 	}
-
-	if(atomic_read(&doze_enable) == 0) {
-		pr_info("%s doze_brightness_state is DOZE_TO_NORMAL\n",__func__);
-		goto exit;
-	}
-
-	if(atomic_read(&doze_enable) == 2) {
-		msleep(80);
-	}
-
-	pr_info("%s+ new doze_brightness:%d doze_enable:%d,\n", __func__, doze_brightness, atomic_read(&doze_enable));
-	ret = mtk_ddic_dsi_send_cmd(&cmd_msg, true);
-	if (ret != 0) {
-		DDPPR_ERR("%s: failed to send ddic cmd\n", __func__);
-	}
-
-	if (!lcm_panel_is_p0()) {
-		if (doze_brightness == DOZE_BRIGHTNESS_HBM) {
-			cmd_msg.type[0] = ARRAY_SIZE(backlight_h) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[0] = backlight_h;
-			cmd_msg.tx_len[0] = ARRAY_SIZE(backlight_h);
-		} else {
-			cmd_msg.type[0] = ARRAY_SIZE(backlight_l) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[0] = backlight_l;
-			cmd_msg.tx_len[0] = ARRAY_SIZE(backlight_l);
-		}
-		cmd_msg.tx_cmd_num = 1;
-
-		msleep(80);
-		ret = mtk_ddic_dsi_send_cmd(&cmd_msg, true);
-		if (ret != 0) {
-			DDPPR_ERR("%s: failed to send ddic cmd\n", __func__);
-		}
-	} else {
-		if (doze_brightness == DOZE_BRIGHTNESS_HBM) {
-			cmd_msg.type[0] = ARRAY_SIZE(level2_key_enable_cmd0) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[0] = level2_key_enable_cmd0;
-			cmd_msg.tx_len[0] = ARRAY_SIZE(level2_key_enable_cmd0);
-
-			aod_hbm_control[1] = 0x24;
-			cmd_msg.type[1] = ARRAY_SIZE(aod_hbm_control) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[1] = aod_hbm_control;
-			cmd_msg.tx_len[1] = ARRAY_SIZE(aod_hbm_control);
-
-			cmd_msg.type[2] = ARRAY_SIZE(update_cmd2) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[2] = update_cmd2;
-			cmd_msg.tx_len[2] = ARRAY_SIZE(update_cmd2);
-
-			cmd_msg.type[3] = ARRAY_SIZE(level2_key_disable_cmd3) > 2 ? 0x39 : 0x15;
-			cmd_msg.tx_buf[3] = level2_key_disable_cmd3;
-			cmd_msg.tx_len[3] = ARRAY_SIZE(level2_key_disable_cmd3);
-
-			cmd_msg.tx_cmd_num = 4;
-
-			msleep(80);
-			ret = mtk_ddic_dsi_send_cmd(&cmd_msg, true);
-			if (ret != 0) {
-				DDPPR_ERR("%s: failed to send ddic cmd\n", __func__);
-			}
-		}
-	}
-
-	if(atomic_read(&doze_enable) == 0) {
-		cmd_msg.type[0] = ARRAY_SIZE(level2_key_enable_cmd0) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[0] = level2_key_enable_cmd0;
-		cmd_msg.tx_len[0] = ARRAY_SIZE(level2_key_enable_cmd0);
-
-		cmd_msg.type[1] = ARRAY_SIZE(aod2normal_tb) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[1] = aod2normal_tb;
-		cmd_msg.tx_len[1] = ARRAY_SIZE(aod2normal_tb);
-		backlight_l[1] = 0;
-		backlight_l[2] = 0;
-		cmd_msg.type[2] = ARRAY_SIZE(backlight_l) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[2] = backlight_l;
-		cmd_msg.tx_len[2] = ARRAY_SIZE(backlight_l);
-
-		cmd_msg.type[3] = ARRAY_SIZE(update_cmd2) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[3] = update_cmd2;
-		cmd_msg.tx_len[3] = ARRAY_SIZE(update_cmd2);
-
-		cmd_msg.type[4] = ARRAY_SIZE(level2_key_disable_cmd3) > 2 ? 0x39 : 0x15;
-		cmd_msg.tx_buf[4] = level2_key_disable_cmd3;
-		cmd_msg.tx_len[4] = ARRAY_SIZE(level2_key_disable_cmd3);
-		cmd_msg.tx_cmd_num = 5;
-		ret = mtk_ddic_dsi_send_cmd(&cmd_msg, true);
-		if (ret != 0) {
-			DDPPR_ERR("%s: failed to send ddic cmd\n", __func__);
-		}
-	}
-
-exit :
-	ctx->doze_brightness_state = doze_brightness;
-	pr_info("%s end -\n", __func__);
 	return 0;
+}
+
+static void l11a_complete_aod(int status, void *data)
+{
+	struct l11a_aod_request *request = data;
+	struct l11a_lcm *ctx = request->ctx;
+
+	/* Called after synchronous flush and before dropping the display locks. */
+	if (status || request->generation !=
+	    (unsigned int)atomic_read(&ctx->dc_aod_generation))
+		return;
+	if (request->stage == L11A_AOD_NORMAL) {
+		ctx->dc_requested_valid = false;
+		atomic_inc(&ctx->dc_aod_generation);
+		atomic_set(&doze_enable, 0);
+		ctx->doze_brightness_state = DOZE_TO_NORMAL;
+		ctx->crc_level = 0;
+		ctx->dc_aod_exit_done = true;
+	} else if (request->stage == L11A_AOD_FIRST) {
+		/* Failed first packets retain flag=1 so P0 display-on can be retried. */
+		atomic_cmpxchg(&doze_enable, 1, 2);
+	}
+}
+
+static int panel_set_doze_brightness(struct drm_panel *panel, int doze_brightness)
+{
+	struct mtk_ddic_dsi_msg msg = {};
+	struct l11a_aod_request request = {};
+	struct l11a_lcm *ctx;
+	int ret;
+
+	if (!panel)
+		return -EINVAL;
+	ctx = panel_to_lcm(panel);
+	request.ctx = ctx;
+	request.generation = atomic_read(&ctx->dc_aod_generation);
+	request.brightness = doze_brightness;
+	if (doze_brightness == DOZE_TO_NORMAL) {
+		request.stage = L11A_AOD_NORMAL;
+		return mtk_ddic_dsi_send_cmd_prepared(panel, &msg,
+			l11a_prepare_aod, l11a_complete_aod, &request);
+	}
+	if (doze_brightness != DOZE_BRIGHTNESS_HBM &&
+	    doze_brightness != DOZE_BRIGHTNESS_LBM)
+		return -EINVAL;
+	if (!atomic_read(&doze_enable))
+		return 0;
+	if (ctx->doze_brightness_state == doze_brightness)
+		return 0;
+	lcm_get_panel_id(ctx);
+	request.p0 = lcm_panel_is_p0();
+	request.stage = L11A_AOD_FIRST;
+	msleep(80);
+	ret = mtk_ddic_dsi_send_cmd_prepared(panel, &msg,
+		l11a_prepare_aod, l11a_complete_aod, &request);
+	if (ret)
+		return ret;
+	if (!request.p0 || doze_brightness == DOZE_BRIGHTNESS_HBM) {
+		request.stage = L11A_AOD_SECOND;
+		msleep(80);
+		ret = mtk_ddic_dsi_send_cmd_prepared(panel, &msg,
+			l11a_prepare_aod, l11a_complete_aod, &request);
+		if (ret)
+			return ret;
+	}
+	request.stage = L11A_AOD_FINISH;
+	return mtk_ddic_dsi_send_cmd_prepared(panel, &msg,
+		l11a_prepare_aod, l11a_complete_aod, &request);
 }
 
 
@@ -1723,8 +1730,9 @@ static void panel_set_dc(struct drm_panel *panel, bool enable)
 	}
 
 	ctx = panel_to_lcm(panel);
-	ctx->dc_status = enable;
-	gDcEnable = enable;
+	WRITE_ONCE(ctx->dc_status, enable);
+	if (enable)
+		WRITE_ONCE(ctx->dc_was_used, true);
 
 	pr_info("%s: dc backlight %s\n", __func__, enable ? "enabled" : "disabled");
 }
@@ -1960,7 +1968,7 @@ err:
 	return ret;
 }
 
-static int __maybe_unused panel_restore_crc_level(struct drm_panel *panel, bool need_lock)
+static int __maybe_unused panel_legacy_restore_crc_level(struct drm_panel *panel, bool need_lock)
 {
 	struct l11a_lcm *ctx;
 	int ret = 0;
@@ -2045,7 +2053,7 @@ err:
 	return ret;
 }
 
-static int __maybe_unused panel_set_dc_crc_off(struct drm_panel *panel)
+static int __maybe_unused panel_legacy_set_dc_crc_off(struct drm_panel *panel)
 {
 	struct l11a_lcm *ctx;
 	int ret = 0;
@@ -2099,6 +2107,62 @@ static int __maybe_unused panel_set_dc_crc_off(struct drm_panel *panel)
 err:
 	pr_info("%s: -\n", __func__);
 	return ret;
+}
+
+struct l11a_dc_replay {
+	struct l11a_lcm *ctx;
+	struct l11a_dc_packet packet;
+};
+
+static int l11a_dc_prepare_replay(struct mtk_ddic_dsi_msg *msg, void *data)
+{
+	struct l11a_dc_replay *replay = data;
+	struct l11a_lcm *ctx = replay->ctx;
+	struct l11a_dc_packet *packet = &replay->packet;
+	unsigned int i;
+
+	/* The wrapper already holds the same locks as a normal backlight commit. */
+	if (!READ_ONCE(ctx->prepared) || !READ_ONCE(ctx->enabled) ||
+	    atomic_read(&doze_enable) || !ctx->dc_requested_valid ||
+	    !ctx->dc_requested_level)
+		return 1;
+	l11a_dc_build(packet, ctx->dc_requested_level, READ_ONCE(ctx->dc_status));
+	msg->channel = 1;
+	msg->flags = 2;
+	msg->tx_cmd_num = packet->count;
+	for (i = 0; i < packet->count; ++i) {
+		msg->type[i] = packet->len[i] > 2 ? 0x39 : 0x15;
+		msg->tx_buf[i] = packet->cmd[i];
+		msg->tx_len[i] = packet->len[i];
+	}
+	return 0;
+}
+
+static int l11a_dc_replay_current(struct drm_panel *panel)
+{
+	struct mtk_ddic_dsi_msg msg = {};
+	struct l11a_dc_replay replay = {};
+	int ret;
+
+	if (!panel)
+		return -EINVAL;
+	replay.ctx = panel_to_lcm(panel);
+	ret = mtk_ddic_dsi_send_cmd_prepared(panel, &msg,
+					  l11a_dc_prepare_replay, NULL, &replay);
+	if (ret)
+		pr_err("l11a dcfix: toggle replay failed: %d; next target retries\n", ret);
+	return ret;
+}
+
+static int panel_restore_crc_level(struct drm_panel *panel, bool need_lock)
+{
+	/* Never replay a remembered nonzero value after 0, AOD or panel reset. */
+	return l11a_dc_replay_current(panel);
+}
+
+static int panel_set_dc_crc_off(struct drm_panel *panel)
+{
+	return l11a_dc_replay_current(panel);
 }
 
 static int panel_set_gir_on(struct drm_panel *panel)
@@ -2486,6 +2550,8 @@ static int panel_doze_enable(struct drm_panel *panel,
 	void *dsi, dcs_write_gce cb, void *handle)
 {
 	struct l11a_lcm *ctx = panel_to_lcm(panel);
+	struct l11a_dc_packet packet;
+	unsigned int i;
 	char display_off_tb[] = {0x28, 0x00};
 	char backlight_off_tb[] = {0x51, 0x00, 0x00};
 	char level2_key_enable_tb[] = {0xF0, 0x5A, 0x5A};
@@ -2493,6 +2559,10 @@ static int panel_doze_enable(struct drm_panel *panel,
 	char update_key_tb[] ={0xF7, 0x0F};
 	char level2_key_disable_tb[] = {0xF0, 0xA5, 0xA5};
 	atomic_set(&doze_enable, 1);
+	ctx->dc_requested_valid = false;
+	atomic_inc(&ctx->dc_aod_generation);
+	ctx->dc_aod_exit_done = false;
+	ctx->doze_brightness_state = DOZE_TO_NORMAL;
 	pr_info("%s !+\n", __func__);
 
 	lcm_get_dcs_panel_id(ctx);
@@ -2501,6 +2571,13 @@ static int panel_doze_enable(struct drm_panel *panel,
 		cb(dsi, handle, backlight_off_tb, ARRAY_SIZE(backlight_off_tb));
 	else
 		cb(dsi, handle, display_off_tb, ARRAY_SIZE(display_off_tb));
+	if (READ_ONCE(ctx->dc_was_used)) {
+		/* AOD must not inherit the preceding normal-mode low-brightness CRC. */
+		l11a_dc_build(&packet, L11A_DC_THRESHOLD, false);
+		for (i = 0; i + 1 < packet.count; ++i)
+			cb(dsi, handle, packet.cmd[i], packet.len[i]);
+		ctx->crc_level = 0;
+	}
 	cb(dsi, handle, level2_key_enable_tb, ARRAY_SIZE(level2_key_enable_tb));
 	cb(dsi, handle, normal2aod_tb, ARRAY_SIZE(normal2aod_tb));
 	cb(dsi, handle, update_key_tb, ARRAY_SIZE(update_key_tb));
@@ -2524,6 +2601,11 @@ static int panel_doze_disable(struct drm_panel *panel,
 	char display_on_tb[] = {0x29, 0x00};
 
 	pr_info("%s +\n", __func__);
+	/* A direct, acknowledged normal transition may precede this HWC callback. */
+	if (READ_ONCE(ctx->dc_aod_exit_done) && !atomic_read(&doze_enable))
+		return 0;
+	ctx->dc_requested_valid = false;
+	atomic_inc(&ctx->dc_aod_generation);
 	cb(dsi, handle, level2_key_enable_tb, ARRAY_SIZE(level2_key_enable_tb));
 	cb(dsi, handle, aod2normal_tb, ARRAY_SIZE(aod2normal_tb));
 	cb(dsi, handle, backlightoff, ARRAY_SIZE(backlightoff));
@@ -2554,12 +2636,11 @@ static struct mtk_panel_funcs ext_funcs = {
 	.get_doze_brightness = panel_get_doze_brightness,
 	.panel_set_dc = panel_set_dc,
 	.panel_get_dc = panel_get_dc,
-	.set_dc_backlight = panel_set_dc_backlight,
-	.panel_set_dc_crc = panel_set_dc_crc,
-	.panel_set_dc_crc_bl_pack = panel_set_dc_crc_bl_pack,
+	/* This panel now owns CRC/DBV in set_backlight_cmdq. A NULL CRC hook
+	 * also disables the old asynchronous legacy-PQ backlight side effects.
+	 */
 	.panel_set_dc_crc_off = panel_set_dc_crc_off,
 	.panel_restore_crc_level = panel_restore_crc_level,
-	.set_dc_threshold = panel_set_dc_threshold,
 	.panel_set_gir_on = panel_set_gir_on,
 	.panel_set_gir_off = panel_set_gir_off,
 	.panel_get_gir_status = panel_get_gir_status,

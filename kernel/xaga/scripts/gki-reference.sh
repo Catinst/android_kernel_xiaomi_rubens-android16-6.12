@@ -13,11 +13,11 @@ if [ "$(git -C "$KERNEL" rev-parse HEAD)" != "$REVISION" ]; then
 fi
 while IFS= read -r changed; do
   case "$changed" in
-    tools/lib/bpf/libbpf.c) ;;
+    tools/lib/bpf/libbpf.c|drivers/watchdog/watchdog_dev.c|arch/arm64/kernel/cpuinfo.c|drivers/base/soc.c) ;;
     *) echo "Unexpected ACK source modification: $changed" >&2; exit 1 ;;
   esac
 done < <(git -C "$KERNEL" diff HEAD --name-only)
-for name in libbpf-host-const; do
+for name in libbpf-host-const rubens-wdt-suspend rubens-cpuinfo-hardware rubens-soc-machine; do
   PATCH=$WS/kernel/xaga/scripts/patches/$name.patch
   if git -C "$KERNEL" apply --reverse --check "$PATCH" 2>/dev/null; then
     :

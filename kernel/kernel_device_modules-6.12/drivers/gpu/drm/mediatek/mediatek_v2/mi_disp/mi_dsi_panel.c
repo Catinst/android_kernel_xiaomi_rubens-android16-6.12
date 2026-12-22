@@ -1734,13 +1734,16 @@ int mi_dsi_panel_set_doze_brightness(struct mtk_dsi *dsi,
 #endif
 
 		set_doze_ret = panel_ext->funcs->set_doze_brightness(dsi->panel, doze_brightness);
+		ret = set_doze_ret;
 		if (set_doze_ret != 0) {
 			DISP_ERROR("set panel doze brightness failed\n");
+			goto doze_unlock;
 		}
 		mi_disp_feature_event_notify_by_type(mi_get_disp_id("primary"), MI_DISP_EVENT_DOZE, sizeof(doze_brightness), doze_brightness);
 		dsi->mi_cfg.feature_val[DISP_FEATURE_DOZE_BRIGHTNESS] = doze_brightness;
 	}
 
+doze_unlock:
 	mutex_unlock(&dsi->dsi_lock);
 	return ret;
 }EXPORT_SYMBOL(mi_dsi_panel_set_doze_brightness);
@@ -2745,4 +2748,3 @@ void mi_disp_cfg_init(struct mtk_dsi *dsi)
 
 module_param_string(panel_opt, lockdown_info, MAX_CMDLINE_PARAM_LEN, 0600);
 MODULE_PARM_DESC(panel_opt, "mediatek_drm.panel_opt=<panel_opt> while <panel_opt> is 'panel_opt' ");
-

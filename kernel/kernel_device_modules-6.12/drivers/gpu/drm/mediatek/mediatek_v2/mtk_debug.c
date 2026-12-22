@@ -1621,8 +1621,11 @@ static void mtk_ddic_send_cb(struct cmdq_cb_data data)
 	CRTC_MMP_MARK(0, ddic_send_cmd, 1, 1);
 }
 
-int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
-			bool blocking)
+static int mtk_ddic_dsi_send_cmd_common(struct mtk_ddic_dsi_msg *cmd_msg,
+			bool blocking, struct drm_panel *expected_panel,
+			int (*prepare)(struct mtk_ddic_dsi_msg *, void *),
+			void (*complete)(int, void *),
+			void *prepare_data)
 {
 	struct drm_crtc *crtc;
 	struct mtk_drm_crtc *mtk_crtc;
@@ -1644,7 +1647,7 @@ int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
 	DDPMSG("%s +\n", __func__);
 
 	/* This cmd only for crtc0 */
-	crtc = list_first_entry(&(drm_dev)->mode_config.crtc_list,
+	crtc = list_first_entry_or_null(&(drm_dev)->mode_config.crtc_list,
 			typeof(*crtc), head);
 	if (IS_ERR_OR_NULL(crtc)) {
 		DDPPR_ERR("find crtc fail\n");
@@ -1687,6 +1690,27 @@ int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
 		return -EINVAL;
 	}
 
+	/* Build a replay only after preceding normal backlight/zero/AOD commits. */
+	if (prepare) {
+		struct mtk_dsi *dsi;
+
+		if (output_comp->id != DDP_COMPONENT_DSI0) {
+			ret = -ENODEV;
+			goto prepared_out;
+		}
+		dsi = container_of(output_comp, struct mtk_dsi, ddp_comp);
+		if (dsi->panel != expected_panel || !cmd_msg) {
+			ret = -ENODEV;
+			goto prepared_out;
+		}
+		ret = prepare(cmd_msg, prepare_data);
+		if (ret) {
+			if (ret > 0)
+				ret = 0; /* Nothing to replay while zero, unprepared or in AOD. */
+			goto prepared_out;
+		}
+	}
+
 	is_frame_mode = mtk_crtc_is_frame_trigger_mode(&mtk_crtc->base);
 	if (cmd_msg)
 		use_lpm = cmd_msg->flags & MIPI_DSI_MSG_USE_LPM;
@@ -1706,6 +1730,10 @@ int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
 			mtk_crtc->gce_obj.client[CLIENT_CFG];
 
 	mtk_crtc_pkt_create(&cmdq_handle, crtc, gce_client);
+	if (prepare && IS_ERR_OR_NULL(cmdq_handle)) {
+		ret = cmdq_handle ? PTR_ERR(cmdq_handle) : -ENOMEM;
+		goto prepared_out;
+	}
 
 	if (mtk_crtc_with_sub_path(crtc, mtk_crtc->ddp_mode))
 		mtk_crtc_wait_frame_done(mtk_crtc, cmdq_handle,
@@ -1725,6 +1753,10 @@ int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
 	if (output_comp)
 		ret = mtk_ddp_comp_io_cmd(output_comp, cmdq_handle,
 		DSI_SEND_DDIC_CMD, cmd_msg);
+	if (prepare && ret < 0) {
+		cmdq_pkt_destroy(cmdq_handle);
+		goto prepared_complete;
+	}
 
 	if (is_frame_mode) {
 		cmdq_pkt_set_event(cmdq_handle,
@@ -1734,7 +1766,11 @@ int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
 	}
 
 	if (blocking) {
-		cmdq_pkt_flush(cmdq_handle);
+		int flush_ret = cmdq_pkt_flush(cmdq_handle);
+
+		/* Preserve legacy callers; the new synchronous replay reports errors. */
+		if (prepare && ret >= 0)
+			ret = flush_ret;
 		cmdq_pkt_destroy(cmdq_handle);
 	} else {
 		cb_data = kmalloc(sizeof(*cb_data), GFP_KERNEL);
@@ -1750,12 +1786,32 @@ int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg,
 		cmdq_pkt_flush_threaded(cmdq_handle, mtk_ddic_send_cb, cb_data);
 	}
 	DDPMSG("%s -\n", __func__);
+prepared_complete:
+	/* Publish replay/AOD state only after synchronous completion, still locked. */
+	if (prepare && complete)
+		complete(ret, prepare_data);
+prepared_out:
 	DDP_MUTEX_UNLOCK(&mtk_crtc->lock, __func__, __LINE__);
 	DDP_COMMIT_UNLOCK(&private->commit.lock, __func__, __LINE__);
 	CRTC_MMP_EVENT_END(index, ddic_send_cmd, (unsigned long)crtc,
 			blocking);
 
 	return ret;
+}
+
+int mtk_ddic_dsi_send_cmd(struct mtk_ddic_dsi_msg *cmd_msg, bool blocking)
+{
+	return mtk_ddic_dsi_send_cmd_common(cmd_msg, blocking, NULL, NULL, NULL, NULL);
+}
+
+int mtk_ddic_dsi_send_cmd_prepared(struct drm_panel *panel,
+	struct mtk_ddic_dsi_msg *cmd_msg,
+	int (*prepare)(struct mtk_ddic_dsi_msg *, void *),
+	void (*complete)(int, void *), void *data)
+{
+	if (!panel || !cmd_msg || !prepare)
+		return -EINVAL;
+	return mtk_ddic_dsi_send_cmd_common(cmd_msg, true, panel, prepare, complete, data);
 }
 
 #ifdef CONFIG_MI_DISP
@@ -8242,4 +8298,5 @@ bool mtk_disp_get_dump_prop_enable(void)
  * prague OSS 版只留了定义忘了导出，这里补回导出（不改逻辑）。
  */
 EXPORT_SYMBOL(mtk_ddic_dsi_send_cmd);
+EXPORT_SYMBOL(mtk_ddic_dsi_send_cmd_prepared);
 EXPORT_SYMBOL(mtk_ddic_dsi_read_cmd);

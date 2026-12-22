@@ -1547,12 +1547,25 @@ unsigned int core_ctl_get_policy(void)
 EXPORT_SYMBOL(core_ctl_get_policy);
 /* ==================== sysctl node ======================== */
 
+/* Legacy writes submit a demand. Keep the explicit two-field ABI. */
+static int parse_core_request(const char *buf, unsigned int capacity,
+			      unsigned int *val, unsigned int *demand)
+{
+	if (!kstrtouint(buf, 10, val)) {
+		if (*val > capacity)
+			return -EINVAL;
+		*demand = 1;
+		return 0;
+	}
+	return sscanf(buf, "%u%u\n", val, demand) == 2 ? 0 : -EINVAL;
+}
+
 static ssize_t store_min_cpus(struct cluster_data *state,
 		const char *buf, size_t count)
 {
 	unsigned int val, have_demand;
 
-	if (sscanf(buf, "%u%u\n", &val, &have_demand) != 2)
+	if (parse_core_request(buf, state->num_cpus, &val, &have_demand))
 		return -EINVAL;
 
 	set_min_cpus(state, val, CORE_CTL_SET_CORE_SYSNODE, have_demand);
@@ -1569,7 +1582,7 @@ static ssize_t store_max_cpus(struct cluster_data *state,
 {
 	unsigned int val, have_demand;
 
-	if (sscanf(buf, "%u%u\n", &val, &have_demand) != 2)
+	if (parse_core_request(buf, state->num_cpus, &val, &have_demand))
 		return -EINVAL;
 
 	set_max_cpus(state, val, CORE_CTL_SET_CORE_SYSNODE, have_demand);

@@ -213,7 +213,7 @@ int mtk_emimpu_md_handling_register(emimpu_md_handler md_handling_func)
 		return -EINVAL;
 	}
 
-	mpu->md_handler = md_handling_func;
+	WRITE_ONCE(mpu->md_handler, md_handling_func);
 
 	pr_info("%s: md_handling_func registered!!\n", __func__);
 
@@ -235,6 +235,13 @@ void mtk_clear_md_violation(void)
 
 	mpu = global_emi_mpu;
 	if (!mpu)
+		return;
+
+	/* On rubens, both CCCI call sites immediately call
+	 * smpu_clear_md_violation() to issue the V2 CLEAR_MD SMC.
+	 * The V2 AP IRQ has its own acknowledgement sequence.
+	 */
+	if (mpu->version == EMIMPUVER2)
 		return;
 
 	for (emi_id = 0; emi_id < mpu->emi_cen_cnt; emi_id++) {
@@ -272,7 +279,7 @@ int mtk_clear_smpu_log(unsigned int emi_id)
 	bool smpu_vio, cpu_prefetch;
 
 	mpu = global_emi_mpu;
-	if (!mpu)
+	if (!mpu || emi_id >= mpu->emi_cen_cnt || mpu->version == EMIMPUVER2)
 		return -EINVAL;
 
 	dump_reg = mpu->dump_reg;
@@ -320,6 +327,8 @@ unsigned int mtk_get_axiid(unsigned int emi_id)
 	unsigned int masterid_offset = 12;
 
 	mpu = global_emi_mpu;
+	if (!mpu || emi_id >= mpu->emi_cen_cnt || mpu->version == EMIMPUVER2)
+		return 0;
 	dump_reg = mpu->dump_reg;
 	emi_cen_base = mpu->emi_cen_base[emi_id];
 	axiid_value = (readl(emi_cen_base + dump_reg[0].offset)>>axiid_offset) & axiid_mask;
@@ -342,8 +351,11 @@ unsigned int mtk_get_axiid(unsigned int emi_id)
 }
 EXPORT_SYMBOL(mtk_get_axiid);
 
+#include "rubens-v2.inc"
+
 static const struct of_device_id emimpu_of_ids[] = {
 	{.compatible = "mediatek,common-emimpu",},
+	{.compatible = "mediatek,mt6983-emimpu",},
 	{}
 };
 MODULE_DEVICE_TABLE(of, emimpu_of_ids);
@@ -351,14 +363,18 @@ MODULE_DEVICE_TABLE(of, emimpu_of_ids);
 static int emimpu_probe(struct platform_device *pdev)
 {
 	struct device_node *emimpu_node = pdev->dev.of_node;
-	struct device_node *emicen_node =
-		of_parse_phandle(emimpu_node, "mediatek,emi-reg", 0);
+	struct device_node *emicen_node;
 	struct emi_mpu *mpu;
 	int ret, size, i;
 	struct resource *res;
 	unsigned int *dump_list;
 	unsigned int *bypass_r_list;
 
+	if (global_emi_mpu)
+		return -EBUSY;
+	if (of_device_is_compatible(emimpu_node, "mediatek,mt6983-emimpu"))
+		return rubens_probe(pdev);
+	emicen_node = of_parse_phandle(emimpu_node, "mediatek,emi-reg", 0);
 	emi_mpu_irq_count = 0;
 
 	dev_info(&pdev->dev, "driver probed\n");
@@ -550,6 +566,11 @@ static void emimpu_remove(struct platform_device *pdev)
 
 	dev_info(&pdev->dev, "driver removed\n");
 
+	if (mpu->version == EMIMPUVER2) {
+		WRITE_ONCE(global_emi_mpu, NULL);
+		free_irq(mpu->irq, mpu);
+		return;
+	}
 	free_irq(mpu->irq, mpu);
 
 	flush_work(&emimpu_work);

@@ -5,6 +5,7 @@
 #include <linux/module.h>
 #include <linux/device.h>
 #include <linux/of_device.h>
+#include <linux/of_platform.h>
 #include <linux/platform_device.h>
 #include <linux/devfreq.h>
 #include <linux/pm_opp.h>
@@ -13,9 +14,9 @@
 #include <linux/arm-smccc.h>
 #include <linux/soc/mediatek/mtk_dvfsrc.h>
 #include <linux/soc/mediatek/mtk_sip_svc_vendor.h>
+#include <mt-plat/dvfsrc-exp.h>
 
 /* Query available frequencies. */
-#define DVFSRC_DDR_DVFS_GET_FREQ_COUNT	0x7
 #define DVFSRC_DDR_DVFS_GET_FREQ_INFO	0x5
 
 #define MAX_FREQ_COUNT 12
@@ -26,7 +27,8 @@ struct dvfsrc_devfreq {
 	struct device *ctrl_dev;
 	int freq_count;
 	unsigned long freq_table[MAX_FREQ_COUNT];
-	unsigned long rate;
+	int saved_level;
+	int last_level;
 };
 
 static void dvfsrc_set_freq_level(struct dvfsrc_devfreq *dvfsrc,
@@ -37,17 +39,19 @@ static void dvfsrc_set_freq_level(struct dvfsrc_devfreq *dvfsrc,
 		level);
 }
 
-static unsigned long dvfsrc_get_cur_freq(struct dvfsrc_devfreq *dvfsrc)
+/* Read the AP request independently of the aggregate DRAM rate. */
+static int dvfsrc_request_level(struct dvfsrc_devfreq *dvfsrc)
 {
-	u32 val;
+	int val, ret;
 
-	mtk_dvfsrc_query_info(dvfsrc->ctrl_dev,
+	ret = mtk_dvfsrc_query_info(dvfsrc->ctrl_dev,
 		MTK_DVFSRC_CMD_DRAM_LEVEL_QUERY, &val);
+	if (ret)
+		return ret;
+	if (val < 0 || val >= dvfsrc->freq_count)
+		return -ERANGE;
 
-	if (val > MAX_FREQ_COUNT - 1)
-		return 0;
-
-	return dvfsrc->freq_table[val];
+	return val;
 }
 
 static u32 dvfsrc_find_freq_level(struct dvfsrc_devfreq *dvfsrc,
@@ -70,47 +74,46 @@ static int dvfsrc_devfreq_target(struct device *dev, unsigned long *freq,
 	struct dev_pm_opp *new_opp;
 	unsigned long new_freq;
 	u32 level;
-	int ret = 0;
+	int requested;
 
 	new_opp = devfreq_recommended_opp(dev, freq, flags);
 	if (IS_ERR(new_opp)) {
-		ret = PTR_ERR(new_opp);
-		dev_err(dev, "failed to get recommended opp: %d\n", ret);
-		return ret;
+		dev_err(dev, "failed to get recommended opp: %ld\n", PTR_ERR(new_opp));
+		return PTR_ERR(new_opp);
 	}
 	new_freq = dev_pm_opp_get_freq(new_opp);
 	dev_pm_opp_put(new_opp);
 
-	if (dvfsrc->rate == new_freq)
-		return 0;
-
 	level = dvfsrc_find_freq_level(dvfsrc, new_freq);
-	dvfsrc_set_freq_level(dvfsrc, level);
-
-	dvfsrc->rate = dvfsrc_get_cur_freq(dvfsrc);
+	if (dvfsrc->freq_table[level] != new_freq)
+		return -EINVAL;
+	requested = dvfsrc_request_level(dvfsrc);
+	if (requested < 0)
+		return requested;
+	if (dvfsrc->freq_table[requested] != new_freq) {
+		dvfsrc_set_freq_level(dvfsrc, level);
+		dvfsrc->last_level = level;
+		if (dvfsrc_request_level(dvfsrc) != level)
+			return -EIO;
+	}
 	*freq = new_freq;
 
-	return ret;
+	return 0;
 }
 
 static int dvfsrc_devfreq_get_cur_freq(struct device *dev, unsigned long *freq)
 {
-	struct dvfsrc_devfreq *dvfsrc = dev_get_drvdata(dev);
+	int khz = mtk_dvfsrc_query_opp_info(MTK_DVFSRC_CURR_DRAM_KHZ);
 
-	*freq = dvfsrc->rate;
-
-	return 0;
+	*freq = khz > 0 ? (unsigned long)khz * 1000 : 0;
+	return *freq ? 0 : -EAGAIN;
 }
 
 static int dvfsrc_devfreq_get_dev_status(struct device *dev, struct devfreq_dev_status *stat)
 {
-	struct dvfsrc_devfreq *dvfsrc = dev_get_drvdata(dev);
-
 	stat->busy_time = 0;
 	stat->total_time = 0;
-	stat->current_frequency = dvfsrc->rate;
-
-	return 0;
+	return dvfsrc_devfreq_get_cur_freq(dev, &stat->current_frequency);
 }
 
 static int dvfsrc_init_freq_info(struct device *dev)
@@ -120,42 +123,69 @@ static int dvfsrc_init_freq_info(struct device *dev)
 	int index, err;
 	unsigned long rate;
 
-	arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL, DVFSRC_DDR_DVFS_GET_FREQ_COUNT,
-			0, 0, 0, 0, 0, 0, &res);
-	if (res.a0)
-		return -ENODEV;
-
-	dvfsrc->freq_count = res.a1;
-	if (dvfsrc->freq_count <= 0 || dvfsrc->freq_count > MAX_FREQ_COUNT)
+	dvfsrc->freq_count = mtk_dvfsrc_query_opp_info(MTK_DVFSRC_NUM_DRAM_OPP);
+	if (!dvfsrc->freq_count)
+		return -EPROBE_DEFER;
+	if (dvfsrc->freq_count < 2 || dvfsrc->freq_count > MAX_FREQ_COUNT)
 		return -EINVAL;
 
 	for (index = 0; index < dvfsrc->freq_count; ++index) {
 		arm_smccc_smc(MTK_SIP_VCOREFS_CONTROL,
 				DVFSRC_DDR_DVFS_GET_FREQ_INFO,
 				index, 0, 0, 0, 0, 0, &res);
-		if ((res.a0) || (long)res.a1 <= 0)
+		if (res.a0 || !res.a1 || res.a1 > 6400000UL)
 			return -EINVAL;
-		/* return freq as khz*/
-		rate = res.a1 * 1000;
+		rate = res.a1 * 1000UL;
+		/* Preserve firmware indices, register repeated speeds only once. */
+		dvfsrc->freq_table[index] = rate;
+		if (index && rate < dvfsrc->freq_table[index - 1])
+			return -EINVAL;
+		if (index && rate == dvfsrc->freq_table[index - 1])
+			continue;
 
 		err = dev_pm_opp_add(dev, rate, 0);
 		if (err) {
 			dev_err(dev, "failed to add opp: %d\n", err);
 			return err;
 		}
-
-		dvfsrc->freq_table[index] = rate;
 	}
 
-	return 0;
+	return dvfsrc->freq_table[0] == dvfsrc->freq_table[index - 1] ? -EINVAL : 0;
 }
 
 static int dvfsrc_devfreq_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
 	struct dvfsrc_devfreq *dvfsrc;
+	struct device_node *np;
+	struct platform_device *helper;
+	struct device_link *link;
 	const char *gov = DEVFREQ_GOV_USERSPACE;
 	int ret;
+
+	if (!of_machine_is_compatible("mediatek,MT6895") || !dev->parent)
+		return -ENODEV;
+	if (!dev_get_drvdata(dev->parent))
+		return -EPROBE_DEFER;
+
+	/* The helper owns the live-frequency callback. Unbind us before it. */
+	np = of_get_child_by_name(dev->parent->of_node, "dvfsrc-helper");
+	if (!np)
+		return -ENODEV;
+	helper = of_find_device_by_node(np);
+	of_node_put(np);
+	if (!helper)
+		return -EPROBE_DEFER;
+	if (!device_trylock(&helper->dev)) {
+		put_device(&helper->dev);
+		return -EPROBE_DEFER;
+	}
+	link = device_link_add(dev, &helper->dev, DL_FLAG_AUTOREMOVE_CONSUMER);
+	ret = !link ? -EINVAL : !device_is_bound(&helper->dev) ? -EPROBE_DEFER : 0;
+	device_unlock(&helper->dev);
+	put_device(&helper->dev);
+	if (ret)
+		return ret;
 
 	dvfsrc = devm_kzalloc(dev, sizeof(*dvfsrc), GFP_KERNEL);
 	if (!dvfsrc)
@@ -171,8 +201,14 @@ static int dvfsrc_devfreq_probe(struct platform_device *pdev)
 	dvfsrc->profile.target = dvfsrc_devfreq_target;
 	dvfsrc->profile.get_cur_freq = dvfsrc_devfreq_get_cur_freq;
 	dvfsrc->profile.get_dev_status = dvfsrc_devfreq_get_dev_status;
-	dvfsrc->profile.initial_freq = 0;
-	dvfsrc->devfreq = devm_devfreq_add_device(dev,
+	dvfsrc->saved_level = dvfsrc_request_level(dvfsrc);
+	if (dvfsrc->saved_level < 0) {
+		ret = dvfsrc->saved_level;
+		goto err_free_opp;
+	}
+	dvfsrc->last_level = -1;
+	dvfsrc->profile.initial_freq = dvfsrc->freq_table[dvfsrc->saved_level];
+	dvfsrc->devfreq = devfreq_add_device(dev,
 		&dvfsrc->profile, gov, NULL);
 
 	if (IS_ERR(dvfsrc->devfreq)) {
@@ -193,6 +229,10 @@ static void dvfsrc_devfreq_remove(struct platform_device *pdev)
 	struct dvfsrc_devfreq *dvfsrc = platform_get_drvdata(pdev);
 
 	devfreq_remove_device(dvfsrc->devfreq);
+	/* Release only the AP request we last wrote, not a newer external vote. */
+	if (dvfsrc->last_level >= 0 &&
+	    dvfsrc_request_level(dvfsrc) == dvfsrc->last_level)
+		dvfsrc_set_freq_level(dvfsrc, dvfsrc->saved_level);
 	dev_pm_opp_remove_all_dynamic(&pdev->dev);
 }
 
@@ -207,4 +247,3 @@ module_platform_driver(dvfsrc_devfreq_platdrv);
 MODULE_DESCRIPTION("MTK DVFSRC devfreq driver");
 MODULE_AUTHOR("Arvin wang <arvin.wang@mediatek.com>");
 MODULE_LICENSE("GPL v2");
-

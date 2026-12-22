@@ -309,3 +309,5 @@ millet_hs.ko
 millet_pkg.ko
 millet_sig.ko
 millet_oem_cgroup.ko
+mtk-dvfsrc-devfreq.ko
+rubens_fpsgo_compat.ko
