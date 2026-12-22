@@ -50,6 +50,7 @@ jobs:
           git -C kernel-6.12 fetch --depth=1 origin 67fe3c9df146f5752b3cd5c69c8e0460221a8018
           git -C kernel-6.12 checkout -q FETCH_HEAD
           ln -sfn "$PWD/kernel-6.12" "$PWD/kernel/kernel-6.12"
+          : > out/gki-device/.scmversion
           ls -la out/gki-device/Module.symvers out/gki-device/include/config/auto.conf
 
       - name: Clone KernelSU and build kernelsu.ko LKM
@@ -59,16 +60,19 @@ jobs:
           git clone --depth=50 https://github.com/tiann/KernelSU.git /tmp/KernelSU
           make -C "$PWD/kernel-6.12" O="$PWD/out/gki-device" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
-            security/selinux/avc.o
+            LOCALVERSION="" security/selinux/avc.o
           make -C "$PWD/kernel-6.12" O="$PWD/out/gki-device" \
             ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- \
-            M=/tmp/KernelSU/kernel CONFIG_KSU=m KBUILD_MODPOST_WARN=1 \
+            LOCALVERSION="" M=/tmp/KernelSU/kernel CONFIG_KSU=m KBUILD_MODPOST_WARN=1 \
             -j"$(nproc)" modules
           mkdir -p out/ksu
           cp /tmp/KernelSU/kernel/kernelsu.ko out/ksu/kernelsu.ko
           llvm-strip --strip-debug out/ksu/kernelsu.ko
           ls -lh out/ksu/kernelsu.ko
           /usr/sbin/modinfo out/ksu/kernelsu.ko
+          KREL=$(cat out/gki-device/include/config/kernel.release)
+          echo "Expected kernelrelease: $KREL"
+          /usr/sbin/modinfo -F vermagic out/ksu/kernelsu.ko | grep -Fq "$KREL SMP"
 
       - name: Upload kernelsu.ko artifact
         uses: actions/upload-artifact@v4
