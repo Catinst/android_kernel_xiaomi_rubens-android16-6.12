@@ -14,6 +14,7 @@
 #include <linux/proc_fs.h>
 #include <linux/icmpv6.h>
 #include <linux/of.h>
+#include <linux/ratelimit.h>
 #include <linux/sched/clock.h>
 #include <net/ip.h>
 #include <net/ipv6.h>
@@ -318,8 +319,11 @@ int port_dev_open(struct inode *inode, struct file *file)
 	}
 
 	if (port->rx_ch != CCCI_CCB_CTRL && atomic_read(&port->usage_cnt)) {
-		CCCI_ERROR_LOG(0, CHAR,
-			"port %s open fail with EBUSY\n", port->name);
+		static DEFINE_RATELIMIT_STATE(ebusy_rs, 10 * HZ, 1);
+
+		if (__ratelimit(&ebusy_rs))
+			CCCI_ERROR_LOG(0, CHAR,
+				"port %s open fail with EBUSY\n", port->name);
 		return -EBUSY;
 	}
 

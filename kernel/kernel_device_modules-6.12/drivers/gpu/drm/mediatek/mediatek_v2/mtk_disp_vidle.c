@@ -656,7 +656,7 @@ int mtk_vidle_update_dt_by_period(void *_crtc, unsigned int dur_frame, unsigned 
 void mtk_vidle_mminfra_on_off(bool en)
 {
 	if (!disp_dpc_driver.dpc_mminfra_on_off) {
-		DDPMSG("mminfra on off api NULL\n");
+		DDPDBG("mminfra on off api NULL\n");
 		return;
 	}
 	disp_dpc_driver.dpc_mminfra_on_off(en, DISP_VIDLE_USER_NST_LOCK);

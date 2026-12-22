@@ -973,7 +973,7 @@ static void mtk_dsc1_config(struct mtk_ddp_comp *comp,
 		}
 #endif
 
-		pr_info("[RUBENS-DSC] w=%u h=%u dual=%d con=0x%x slice_w=%u slice_h=%u chunk=%u mode=0x%x cfg=0x%x\n",
+		DDPDBG("[RUBENS-DSC] w=%u h=%u dual=%d con=0x%x slice_w=%u slice_h=%u chunk=%u mode=0x%x cfg=0x%x\n",
 			cfg->w, cfg->h, comp->mtk_crtc->is_dual_pipe, dsc_con,
 			slice_width, slice_height, chunk_size, reg_val,
 			(dsc_params->dsc_cfg == 0) ? 0x22 : dsc_params->dsc_cfg);
@@ -1590,7 +1590,7 @@ static void mtk_dsc_config(struct mtk_ddp_comp *comp,
 		}
 #endif
 
-		pr_info("[RUBENS-DSC] w=%u h=%u dual=%d con=0x%x slice_w=%u slice_h=%u chunk=%u mode=0x%x cfg=0x%x\n",
+		DDPDBG("[RUBENS-DSC] w=%u h=%u dual=%d con=0x%x slice_w=%u slice_h=%u chunk=%u mode=0x%x cfg=0x%x\n",
 			cfg->w, cfg->h, comp->mtk_crtc->is_dual_pipe, dsc_con,
 			slice_width, slice_height, chunk_size, reg_val,
 			(dsc_params->dsc_cfg == 0) ? 0x22 : dsc_params->dsc_cfg);

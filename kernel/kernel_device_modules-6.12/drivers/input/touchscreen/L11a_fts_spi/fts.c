@@ -3619,7 +3619,7 @@ static void fts_enter_pointer_event_handler(struct fts_ts_info *info,
 		tag, __func__, *event, touchId, x, y, major, minor, angle, touchType, info->fod_overlap);
 	if ((eventid & 0xF3) == 0x13) {
 
-		logError(1,
+		logError(0,
 			 "%s  %s :  Event 0x%02x - Press ID[%d] type = %d\n", tag,
 			 __func__, event[0], touchId, touchType);
 	}
@@ -3750,7 +3750,7 @@ static void fts_leave_pointer_event_handler(struct fts_ts_info *info,
 	else
 #endif
 	{
-		logError(1,
+		logError(0,
 			 "%s  %s :  Event 0x%02x - release ID[%d] type = %d\n", tag,
 			 __func__, event[0], touchId, touchType);
 	}

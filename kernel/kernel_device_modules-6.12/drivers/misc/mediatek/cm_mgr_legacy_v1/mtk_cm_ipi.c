@@ -57,7 +57,7 @@ unsigned int cm_mgr_to_sspm_command(unsigned int cmd, unsigned int val)
 		goto error;
 	}
 
-	pr_info("#@# %s(%d) cmd 0x%x, arg 0x%x\n", __func__, __LINE__, cm_ipi_d.cmd, cm_ipi_d.arg);
+	pr_debug("#@# %s(%d) cmd 0x%x, arg 0x%x\n", __func__, __LINE__, cm_ipi_d.cmd, cm_ipi_d.arg);
 	ret = scmi_tinysys_common_set(_tinfo->ph, scmi_cm_id,
 			cm_ipi_d.cmd, cm_ipi_d.arg, 0, 0, 0);
 	if (ret) {
