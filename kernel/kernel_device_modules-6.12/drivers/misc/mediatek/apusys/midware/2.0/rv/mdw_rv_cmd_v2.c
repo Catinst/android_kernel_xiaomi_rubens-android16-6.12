@@ -196,11 +196,17 @@ static struct mdw_rv_cmd *mdw_rv_cmd_create(struct mdw_fpriv *mpriv,
 		goto free_rc;
 	}
 	exec_infos_ofs = cb_size;
-	cb_size += c->exec_infos->size;
-	if (cb_size < c->exec_infos->size) {
-		mdw_drv_err("cb_size overflow(%llu) exec_infos size(%llu)\n",
-			cb_size, c->exec_infos->size);
-		goto free_rc;
+	/* Dual-ABI: RV firmware always uses native 32B mdw_subcmd_exec_info */
+	{
+		uint64_t rv_einfo_sz = sizeof(struct mdw_cmd_exec_info) +
+			c->num_subcmds * sizeof(struct mdw_subcmd_exec_info);
+
+		cb_size += rv_einfo_sz;
+		if (cb_size < rv_einfo_sz) {
+			mdw_drv_err("cb_size overflow(%llu) exec_infos size(%llu)\n",
+				cb_size, rv_einfo_sz);
+			goto free_rc;
+		}
 	}
 
 	/* allocate communicate buffer */
@@ -311,17 +317,22 @@ static void mdw_rv_cmd_done(struct mdw_rv_cmd *rc, int ret)
 			(uint64_t)c->mpriv, c->uid, c->kid,
 			c->rvid, rc->cb->size);
 
-	/* copy exec infos */
-	rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
-	if (rmc->exec_infos_offset + c->exec_infos->size != rc->cb->size) {
-		mdw_drv_warn("c(0x%llx/0x%llx/0x%llx) execinfos size(%llu/%llu) not matched\n",
-			c->uid, c->kid, c->rvid,
-			rmc->exec_infos_offset + c->exec_infos->size,
-			rc->cb->size);
-	} else {
-		memcpy(c->exec_infos->vaddr,
-			rc->cb->vaddr + rmc->exec_infos_offset,
-			c->exec_infos->size);
+	/* copy exec infos (use native RV size; mdw_cmd_complete expands for 13T) */
+	{
+		uint32_t rv_einfo_sz = sizeof(struct mdw_cmd_exec_info) +
+			c->num_subcmds * sizeof(struct mdw_subcmd_exec_info);
+
+		rmc = (struct mdw_rv_msg_cmd *)rc->cb->vaddr;
+		if (rmc->exec_infos_offset + rv_einfo_sz != rc->cb->size) {
+			mdw_drv_warn("c(0x%llx/0x%llx/0x%llx) execinfos size(%llu/%llu) not matched\n",
+				c->uid, c->kid, c->rvid,
+				(uint64_t)rmc->exec_infos_offset + rv_einfo_sz,
+				rc->cb->size);
+		} else {
+			memcpy(c->exec_infos->vaddr,
+				rc->cb->vaddr + rmc->exec_infos_offset,
+				rv_einfo_sz);
+		}
 	}
 
 	/* complete cmd */

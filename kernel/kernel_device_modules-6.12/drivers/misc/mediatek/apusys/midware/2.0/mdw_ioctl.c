@@ -52,8 +52,52 @@ long mdw_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 	case APU_MDW_IOCTL_MEM:
 		ret = mdw_mem_ioctl(mpriv, kdata);
 		break;
+	case APU_MDW_IOCTL_MEM_13T: {
+		union mdw_mem_args_13t *a13 = (union mdw_mem_args_13t *)kdata;
+		union mdw_mem_args ax;
+
+		BUILD_BUG_ON(sizeof(union mdw_mem_args_13t) != 0x30);
+		BUILD_BUG_ON(APU_MDW_IOCTL_MEM_13T != 0xc0304121U);
+
+		if (a13->in.op == MDW_MEM_IOCTL_FREE) {
+			memset(a13, 0, sizeof(*a13));
+			ret = 0;
+			break;
+		}
+		memset(&ax, 0, sizeof(ax));
+		ax.in.op = a13->in.op;
+		ax.in.flags = a13->in.flags;
+		switch (a13->in.op) {
+		case MDW_MEM_IOCTL_ALLOC:
+			ax.in.alloc.type = a13->in.alloc.type;
+			ax.in.alloc.size = (uint32_t)a13->in.alloc.size;
+			ax.in.alloc.align = (uint32_t)a13->in.alloc.align;
+			ax.in.alloc.flags = a13->in.alloc.flags;
+			break;
+		case MDW_MEM_IOCTL_MAP:
+			ax.in.map.handle = a13->in.map.handle;
+			ax.in.map.size = (uint32_t)a13->in.map.size;
+			break;
+		case MDW_MEM_IOCTL_UNMAP:
+			ax.in.unmap.handle = a13->in.unmap.handle;
+			break;
+		default:
+			break;
+		}
+		ret = mdw_mem_ioctl(mpriv, &ax);
+		memset(a13, 0, sizeof(*a13));
+		if (!ret)
+			a13->out = ax.out;
+		break;
+	}
 	case APU_MDW_IOCTL_CMD:
 		ret = mdw_cmd_ioctl(mpriv, kdata);
+		break;
+	case APU_MDW_IOCTL_CMD_13T:
+		BUILD_BUG_ON(sizeof(struct mdw_subcmd_info_13t) != 0x60);
+		BUILD_BUG_ON(sizeof(union mdw_cmd_args_13t) != 0xf0);
+		BUILD_BUG_ON(APU_MDW_IOCTL_CMD_13T != 0xc0f04122U);
+		ret = mdw_cmd_ioctl_13t(mpriv, kdata);
 		break;
 	case APU_MDW_IOCTL_UTIL:
 		ret = mdw_util_ioctl(mpriv, kdata);

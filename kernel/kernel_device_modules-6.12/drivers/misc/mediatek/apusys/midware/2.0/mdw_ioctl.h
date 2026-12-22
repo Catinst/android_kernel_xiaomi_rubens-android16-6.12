@@ -288,4 +288,107 @@ union mdw_util_args {
 #define APU_MDW_IOCTL_START (32)
 #define APU_MDW_IOCTL_END (35)
 
+/* Dual-ABI compatibility for Xiaomi 13T (aristotle) libapu_mdw.so (v2) */
+#define MDW_SUBCMD_EXEC_INFO_13T_SIZE (44)
+#define MDW_CMD_IOCTL_DEL_13T (2)
+
+struct mdw_mem_in_13t {
+	uint32_t op;
+	uint64_t flags;
+	union {
+		struct {
+			uint32_t type;
+			uint32_t pad;
+			uint64_t size;
+			uint64_t align;
+			uint64_t flags;
+		} alloc;
+		struct {
+			uint64_t handle;
+		} free;
+		struct {
+			uint64_t handle;
+			uint64_t size;
+			uint64_t flags;
+			uint64_t extra;
+		} map;
+		struct {
+			uint64_t handle;
+			uint64_t device_va;
+		} unmap;
+	};
+};
+
+union mdw_mem_args_13t {
+	struct mdw_mem_in_13t in;
+	struct mdw_mem_out out;
+};
+
+#define APU_MDW_IOCTL_MEM_13T \
+	_IOWR(APUSYS_MAGICNO, 33, union mdw_mem_args_13t)
+
+struct mdw_subcmd_info_13t {
+	uint32_t type;
+	uint32_t suggest_time;
+	uint32_t vlm_usage;
+	uint32_t vlm_ctx_id;
+	uint32_t vlm_force;
+	uint32_t boost;
+	uint32_t turbo_boost;
+	uint32_t min_boost;
+	uint32_t max_boost;
+	uint32_t hse_en;
+	uint32_t pack_id;
+	uint32_t driver_time;
+	uint32_t ip_time;
+	uint32_t bw;
+	uint32_t rsv0;
+	uint32_t rsv1;
+	uint32_t num_cmdbufs;
+	uint32_t pad;
+	uint64_t cmdbufs;
+	uint64_t rsv2;
+	uint64_t rsv3;
+};
+
+struct mdw_cmd_in_13t {
+	uint32_t op;
+	uint32_t pad0;
+	uint64_t rsv0;
+	union {
+		struct {
+			uint64_t id;
+			uint64_t uid;
+			uint32_t priority;
+			uint32_t hardlimit;
+			uint32_t softlimit;
+			uint32_t pad1;
+			uint32_t power_save;
+			uint32_t power_plcy;
+			uint32_t power_dtime;
+			uint32_t pad2;
+			uint32_t app_type;
+			uint32_t flags;
+			uint32_t num_subcmds;
+			uint32_t pad3;
+			uint64_t subcmd_infos;
+			uint64_t adj_matrix;
+			uint64_t fence;
+			uint64_t exec_infos;
+			uint64_t rsv[16];
+		} exec;
+		struct {
+			uint64_t id;
+		} del;
+	};
+};
+
+union mdw_cmd_args_13t {
+	struct mdw_cmd_in_13t in;
+	struct mdw_cmd_out out;
+};
+
+#define APU_MDW_IOCTL_CMD_13T \
+	_IOWR(APUSYS_MAGICNO, 34, union mdw_cmd_args_13t)
+
 #endif

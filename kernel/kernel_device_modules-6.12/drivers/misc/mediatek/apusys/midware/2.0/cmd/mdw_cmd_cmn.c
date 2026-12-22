@@ -180,8 +180,11 @@ int mdw_cmd_get_cmdbufs(struct mdw_fpriv *mpriv, struct mdw_cmd *c)
 
 		mdw_trace_begin("apumdw:dev validation|c:0x%llx type:%u",
 			c->kid, ksubcmd->info->type);
-		ret = mdw_dev_validation(mpriv, ksubcmd->info->type,
-			c, acbs, ksubcmd->info->num_cmdbufs);
+		if (c->is_13t && ksubcmd->info->type == APUSYS_DEVICE_MVPU)
+			ret = 0;
+		else
+			ret = mdw_dev_validation(mpriv, ksubcmd->info->type,
+				c, acbs, ksubcmd->info->num_cmdbufs);
 		mdw_trace_end();
 		kfree(acbs);
 		acbs = NULL;
@@ -664,14 +667,18 @@ int mdw_cmd_sanity_check(struct mdw_cmd *c)
 		return -EINVAL;
 	}
 
-	if (c->exec_infos->size != sizeof(struct mdw_cmd_exec_info) +
-		c->num_subcmds * sizeof(struct mdw_subcmd_exec_info)) {
-		mdw_drv_err("s(0x%llx)cmd invalid(0x%llx/0x%llx) einfo(%llu/%lu)\n",
-			(uint64_t)c->mpriv, c->uid, c->kid,
-			c->exec_infos->size,
-			sizeof(struct mdw_cmd_exec_info) +
-			c->num_subcmds * sizeof(struct mdw_subcmd_exec_info));
-		return -EINVAL;
+	{
+		size_t sc_sz = c->is_13t ? MDW_SUBCMD_EXEC_INFO_13T_SIZE :
+			sizeof(struct mdw_subcmd_exec_info);
+		size_t exp_sz = sizeof(struct mdw_cmd_exec_info) +
+			c->num_subcmds * sc_sz;
+
+		if (c->exec_infos->size != exp_sz) {
+			mdw_drv_err("s(0x%llx)cmd invalid(0x%llx/0x%llx) einfo(%llu/%zu)\n",
+				(uint64_t)c->mpriv, c->uid, c->kid,
+				c->exec_infos->size, exp_sz);
+			return -EINVAL;
+		}
 	}
 
 	return 0;

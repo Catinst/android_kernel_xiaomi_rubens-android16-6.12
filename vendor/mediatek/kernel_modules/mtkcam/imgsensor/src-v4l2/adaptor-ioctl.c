@@ -1214,6 +1214,23 @@ static int g_sensor_info(struct adaptor_ctx *ctx, void *arg)
 	return 0;
 }
 
+struct mtk_sensor_info_13t {
+	struct mtk_sensor_info base;
+	__u32 _ext;
+};
+
+#define VIDIOC_MTK_G_SENSOR_INFO_13T \
+	_IOR('M', _IOC_NR(VIDIOC_MTK_G_SENSOR_INFO), struct mtk_sensor_info_13t)
+
+static int g_sensor_info_13t(struct adaptor_ctx *ctx, void *arg)
+{
+	struct mtk_sensor_info_13t *info = arg;
+
+	BUILD_BUG_ON(sizeof(*info) != 92);
+	info->_ext = 0;
+	return g_sensor_info(ctx, &info->base);
+}
+
 static int g_exposure_margin_by_scenario(struct adaptor_ctx *ctx, void *arg)
 {
 	struct mtk_exp_margin *exp_margin = arg;
@@ -1853,6 +1870,7 @@ static const struct ioctl_entry ioctl_list[] = {
 	{VIDIOC_MTK_G_AE_EFFECTIVE_FRAME_FOR_LE, g_ae_effective_frame_for_le},
 	{VIDIOC_MTK_G_SCENARIO_COMBO_INFO, g_scenario_combo_info},
 	{VIDIOC_MTK_G_SENSOR_INFO, g_sensor_info},
+	{VIDIOC_MTK_G_SENSOR_INFO_13T, g_sensor_info_13t},
 	{VIDIOC_MTK_G_EXPOSURE_MARGIN_BY_SCENARIO, g_exposure_margin_by_scenario},
 	{VIDIOC_MTK_G_SEAMLESS_SCENARIO, g_seamless_switch_scenario},
 	{VIDIOC_MTK_G_CUSTOM_READOUT_BY_SCENARIO, g_custom_readout},
