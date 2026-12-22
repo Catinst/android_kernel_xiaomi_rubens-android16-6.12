@@ -16,6 +16,7 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-subdev.h>
 
 #include <soc/mediatek/smi-vendor.h>
@@ -297,13 +298,65 @@ static int mtk_mraw_try_fmt(struct v4l2_subdev *sd,
 	return MTKCAM_IPI_IMG_FMT_UNKNOWN;
 }
 
+#define V4L2_CID_MTK_SUBDEV_S_FMT	0x00981ed1
+static struct v4l2_ctrl_handler s_mraw_ctrl_hdlr[MRAW_PIPELINE_NUM];
+static struct mtk_mraw_pipeline *s_mraw_pipe[MRAW_PIPELINE_NUM];
+static struct mtk_mraw_pad_config s_mraw_try_cfg[MRAW_PIPELINE_NUM][MTK_MRAW_PIPELINE_PADS_NUM];
+static bool s_mraw_try_inited[MRAW_PIPELINE_NUM];
+
+static int mtk_mraw_call_set_fmt(struct v4l2_subdev *sd,
+				 struct v4l2_subdev_state *cfg,
+				 struct v4l2_subdev_format *fmt);
+
+static int mtk_mraw_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	int i;
+
+	if (ctrl->id != V4L2_CID_MTK_SUBDEV_S_FMT)
+		return -EINVAL;
+	for (i = 0; i < MRAW_PIPELINE_NUM; i++) {
+		if (&s_mraw_ctrl_hdlr[i] == ctrl->handler && s_mraw_pipe[i]) {
+			struct v4l2_subdev_format *fmt = ctrl->p_new.p;
+
+			if (fmt->which == V4L2_SUBDEV_FORMAT_TRY && !s_mraw_try_inited[i]) {
+				memcpy(s_mraw_try_cfg[i], s_mraw_pipe[i]->cfg, sizeof(s_mraw_try_cfg[i]));
+				s_mraw_try_inited[i] = true;
+			}
+			return mtk_mraw_call_set_fmt(&s_mraw_pipe[i]->subdev, NULL, fmt);
+		}
+	}
+	return -EINVAL;
+}
+
+static const struct v4l2_ctrl_ops mraw_ctrl_ops = {
+	.s_ctrl = mtk_mraw_s_ctrl,
+};
+
+static const struct v4l2_ctrl_config mraw_cfg_subdev_s_fmt = {
+	.ops = &mraw_ctrl_ops,
+	.id = V4L2_CID_MTK_SUBDEV_S_FMT,
+	.name = "subdev_s_fmt",
+	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.max = 0xffffffff,
+	.step = 1,
+	.dims = {sizeof(struct v4l2_subdev_format) / sizeof(u32)},
+};
+
 static struct v4l2_mbus_framefmt *get_mraw_fmt(struct mtk_mraw_pipeline *pipe,
 					  struct v4l2_subdev_state *cfg,
 					  unsigned int padid, int which)
 {
 	/* format invalid and return default format */
-	if (which == V4L2_SUBDEV_FORMAT_TRY)
-		return v4l2_subdev_state_get_format(cfg, padid);
+	if (which == V4L2_SUBDEV_FORMAT_TRY) {
+		unsigned int idx = pipe->id - MTKCAM_SUBDEV_MRAW_START;
+
+		if (cfg)
+			return v4l2_subdev_state_get_format(cfg, padid);
+		if (idx < MRAW_PIPELINE_NUM && padid < MTK_MRAW_PIPELINE_PADS_NUM)
+			return &s_mraw_try_cfg[idx][padid].mbus_fmt;
+		return &pipe->cfg[0].mbus_fmt;
+	}
 
 	if (WARN_ON(padid >= pipe->subdev.entity.num_pads))
 		return &pipe->cfg[0].mbus_fmt;
@@ -327,11 +380,7 @@ static int mtk_mraw_call_set_fmt(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY && !cfg) {
-		dev_dbg(mraw->cam_dev, "%s: Required sd(%p), cfg(%p) for FORMAT_TRY\n",
-					__func__, sd, cfg);
-		return -EINVAL;
-	}
+	/* NULL cfg supported via s_mraw_try_cfg for V4L2_CID_MTK_SUBDEV_S_FMT */
 
 	if (!mtk_mraw_try_fmt(sd, fmt)) {
 		mf = get_mraw_fmt(pipe, cfg, fmt->pad, fmt->which);
@@ -1943,6 +1992,17 @@ static int  mtk_mraw_pipeline_register(
 		return ret;
 	}
 	v4l2_set_subdevdata(sd, pipe);
+	{
+		unsigned int idx = pipe->id - MTKCAM_SUBDEV_MRAW_START;
+
+		if (idx < MRAW_PIPELINE_NUM) {
+			s_mraw_pipe[idx] = pipe;
+			if (!v4l2_ctrl_handler_init(&s_mraw_ctrl_hdlr[idx], 2)) {
+				v4l2_ctrl_new_custom(&s_mraw_ctrl_hdlr[idx], &mraw_cfg_subdev_s_fmt, NULL);
+				sd->ctrl_handler = &s_mraw_ctrl_hdlr[idx];
+			}
+		}
+	}
 
 	dev_info(dev, "%s: %s\n", __func__, sd->name);
 

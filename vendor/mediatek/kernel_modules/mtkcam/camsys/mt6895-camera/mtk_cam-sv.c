@@ -16,6 +16,7 @@
 #include <media/v4l2-device.h>
 #include <media/v4l2-event.h>
 #include <media/v4l2-ioctl.h>
+#include <media/v4l2-ctrls.h>
 #include <media/v4l2-subdev.h>
 
 #include <soc/mediatek/smi-vendor.h>
@@ -283,13 +284,65 @@ static int mtk_camsv_try_fmt(struct v4l2_subdev *sd,
 	return MTKCAM_IPI_IMG_FMT_UNKNOWN;
 }
 
+#define V4L2_CID_MTK_SUBDEV_S_FMT	0x00981ed1
+static struct v4l2_ctrl_handler s_sv_ctrl_hdlr[CAMSV_PIPELINE_NUM];
+static struct mtk_camsv_pipeline *s_sv_pipe[CAMSV_PIPELINE_NUM];
+static struct mtk_camsv_pad_config s_sv_try_cfg[CAMSV_PIPELINE_NUM][MTK_CAMSV_PIPELINE_PADS_NUM];
+static bool s_sv_try_inited[CAMSV_PIPELINE_NUM];
+
+static int mtk_camsv_call_set_fmt(struct v4l2_subdev *sd,
+				  struct v4l2_subdev_state *cfg,
+				  struct v4l2_subdev_format *fmt);
+
+static int mtk_camsv_s_ctrl(struct v4l2_ctrl *ctrl)
+{
+	int i;
+
+	if (ctrl->id != V4L2_CID_MTK_SUBDEV_S_FMT)
+		return -EINVAL;
+	for (i = 0; i < CAMSV_PIPELINE_NUM; i++) {
+		if (&s_sv_ctrl_hdlr[i] == ctrl->handler && s_sv_pipe[i]) {
+			struct v4l2_subdev_format *fmt = ctrl->p_new.p;
+
+			if (fmt->which == V4L2_SUBDEV_FORMAT_TRY && !s_sv_try_inited[i]) {
+				memcpy(s_sv_try_cfg[i], s_sv_pipe[i]->cfg, sizeof(s_sv_try_cfg[i]));
+				s_sv_try_inited[i] = true;
+			}
+			return mtk_camsv_call_set_fmt(&s_sv_pipe[i]->subdev, NULL, fmt);
+		}
+	}
+	return -EINVAL;
+}
+
+static const struct v4l2_ctrl_ops sv_ctrl_ops = {
+	.s_ctrl = mtk_camsv_s_ctrl,
+};
+
+static const struct v4l2_ctrl_config sv_cfg_subdev_s_fmt = {
+	.ops = &sv_ctrl_ops,
+	.id = V4L2_CID_MTK_SUBDEV_S_FMT,
+	.name = "subdev_s_fmt",
+	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.max = 0xffffffff,
+	.step = 1,
+	.dims = {sizeof(struct v4l2_subdev_format) / sizeof(u32)},
+};
+
 static struct v4l2_mbus_framefmt *get_sv_fmt(struct mtk_camsv_pipeline *pipe,
 					  struct v4l2_subdev_state *cfg,
 					  unsigned int padid, int which)
 {
 	/* format invalid and return default format */
-	if (which == V4L2_SUBDEV_FORMAT_TRY)
-		return v4l2_subdev_state_get_format(cfg, padid);
+	if (which == V4L2_SUBDEV_FORMAT_TRY) {
+		unsigned int idx = pipe->id - MTKCAM_SUBDEV_CAMSV_START;
+
+		if (cfg)
+			return v4l2_subdev_state_get_format(cfg, padid);
+		if (idx < CAMSV_PIPELINE_NUM && padid < MTK_CAMSV_PIPELINE_PADS_NUM)
+			return &s_sv_try_cfg[idx][padid].mbus_fmt;
+		return &pipe->cfg[0].mbus_fmt;
+	}
 
 	if (WARN_ON(padid >= pipe->subdev.entity.num_pads))
 		return &pipe->cfg[0].mbus_fmt;
@@ -312,11 +365,7 @@ static int mtk_camsv_call_set_fmt(struct v4l2_subdev *sd,
 		return -EINVAL;
 	}
 
-	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY && !cfg) {
-		dev_dbg(sv->cam_dev, "%s: Required sd(%p), cfg(%p) for FORMAT_TRY\n",
-					__func__, sd, cfg);
-		return -EINVAL;
-	}
+	/* NULL cfg supported via s_sv_try_cfg for V4L2_CID_MTK_SUBDEV_S_FMT */
 
 	if (!mtk_camsv_try_fmt(sd, fmt)) {
 		mf = get_sv_fmt(pipe, cfg, fmt->pad, fmt->which);
@@ -1970,6 +2019,17 @@ static int mtk_camsv_pipeline_register(
 		return ret;
 	}
 	v4l2_set_subdevdata(sd, pipe);
+	{
+		unsigned int idx = pipe->id - MTKCAM_SUBDEV_CAMSV_START;
+
+		if (idx < CAMSV_PIPELINE_NUM) {
+			s_sv_pipe[idx] = pipe;
+			if (!v4l2_ctrl_handler_init(&s_sv_ctrl_hdlr[idx], 2)) {
+				v4l2_ctrl_new_custom(&s_sv_ctrl_hdlr[idx], &sv_cfg_subdev_s_fmt, NULL);
+				sd->ctrl_handler = &s_sv_ctrl_hdlr[idx];
+			}
+		}
+	}
 
 	dev_info(dev, "%s: %s\n", __func__, sd->name);
 

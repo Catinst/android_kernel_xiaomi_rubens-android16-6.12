@@ -1698,6 +1698,21 @@ static int mtk_hcp_open(struct inode *inode, struct file *file)
 	/*  */
 	file->private_data = hcp_dev;
 
+	if (!hcp_dev->is_open) {
+		unsigned long flag;
+		int i;
+		struct msg *msg, *tmp;
+
+		spin_lock_irqsave(&hcp_dev->msglock, flag);
+		for (i = 0; i < MODULE_MAX_ID; i++) {
+			list_for_each_entry_safe(msg, tmp, &hcp_dev->chans[i], entry) {
+				list_del(&msg->entry);
+				list_add_tail(&msg->entry, &hcp_dev->msg_list);
+			}
+		}
+		atomic_set(&hcp_dev->seq, 0);
+		spin_unlock_irqrestore(&hcp_dev->msglock, flag);
+	}
 	hcp_dev->is_open = true;
 	cm4_support_table_init(hcp_dev);
 

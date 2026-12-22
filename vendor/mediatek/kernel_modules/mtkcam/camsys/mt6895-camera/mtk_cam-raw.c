@@ -229,6 +229,112 @@ static bool mtk_raw_resource_calc(struct mtk_cam_device *cam,
 				  s64 pixel_rate, int res_plan,
 				  int in_w, int in_h, int *out_w, int *out_h);
 
+/* Dual-ABI support for 13T (aristotle) 104-byte mtk_cam_resource_v2 & V4L2_CID_MTK_SUBDEV_S_FMT */
+#define V4L2_CID_MTK_SUBDEV_S_FMT	0x00981ed1
+
+static struct mtk_raw_pad_config s_raw_try_cfg[RAW_PIPELINE_NUM][MTK_RAW_PIPELINE_PADS_NUM];
+static bool s_raw_try_inited[RAW_PIPELINE_NUM];
+static bool s_raw_is_v2_res[RAW_PIPELINE_NUM];
+
+bool mtk_cam_raw_is_v2_res(int pipe_id)
+{
+	return pipe_id >= 0 && pipe_id < RAW_PIPELINE_NUM && s_raw_is_v2_res[pipe_id];
+}
+
+static int mtk_raw_set_fmt(struct v4l2_subdev *sd,
+			   struct v4l2_subdev_state *cfg,
+			   struct v4l2_subdev_format *fmt);
+
+struct mtk_cam_resource_sensor_v2 {
+	__u32 width;
+	__u32 height;
+	__u32 code;
+	struct v4l2_fract interval;
+	__u32 hblank;
+	__u32 vblank;
+	__u32 _pad;
+	__u64 pixel_rate;
+	__u64 cust_pixel_rate;
+	__u64 driver_buffered_pixel_rate;
+};
+
+struct mtk_cam_resource_raw_v2 {
+	__s64 feature;
+	__u16 strategy;
+	__u8 raw_max;
+	__u8 raw_min;
+	__u8 raw_used;
+	__u8 bin;
+	__u8 path_sel;
+	__u8 pixel_mode;
+	__u64 throughput;
+	__s64 hw_mode;
+	__u8 reserved[16];
+};
+
+struct mtk_cam_resource_v2 {
+	struct mtk_cam_resource_sensor_v2 sensor_res;
+	struct mtk_cam_resource_raw_v2 raw_res;
+};
+
+static inline void mtk_cam_res_v2_to_v1(const struct mtk_cam_resource_v2 *v2,
+					struct mtk_cam_resource *v1,
+					struct v4l2_mbus_framefmt *sink_fmt)
+{
+	BUILD_BUG_ON(sizeof(struct mtk_cam_resource) != 80);
+	BUILD_BUG_ON(sizeof(struct mtk_cam_resource_v2) != 104);
+	memset(v1, 0, sizeof(*v1));
+	v1->sensor_res.interval = v2->sensor_res.interval;
+	v1->sensor_res.hblank = v2->sensor_res.hblank;
+	v1->sensor_res.vblank = v2->sensor_res.vblank;
+	v1->sensor_res.pixel_rate = v2->sensor_res.pixel_rate;
+	v1->sensor_res.cust_pixel_rate = v2->sensor_res.cust_pixel_rate;
+	v1->sensor_res.driver_buffered_pixel_rate =
+		v2->sensor_res.driver_buffered_pixel_rate;
+	v1->raw_res.feature = v2->raw_res.feature;
+	v1->raw_res.strategy = v2->raw_res.strategy;
+	v1->raw_res.raw_max = v2->raw_res.raw_max;
+	v1->raw_res.raw_min = v2->raw_res.raw_min;
+	v1->raw_res.raw_used = v2->raw_res.raw_used;
+	v1->raw_res.bin = v2->raw_res.bin;
+	v1->raw_res.path_sel = v2->raw_res.path_sel;
+	v1->raw_res.pixel_mode = v2->raw_res.pixel_mode;
+	v1->raw_res.throughput = v2->raw_res.throughput;
+	if (sink_fmt) {
+		memset(sink_fmt, 0, sizeof(*sink_fmt));
+		sink_fmt->width = v2->sensor_res.width;
+		sink_fmt->height = v2->sensor_res.height;
+		sink_fmt->code = v2->sensor_res.code;
+	}
+}
+
+static inline void mtk_cam_res_v1_to_v2(const struct mtk_cam_resource *v1,
+					const struct v4l2_mbus_framefmt *sink_fmt,
+					struct mtk_cam_resource_v2 *v2)
+{
+	if (sink_fmt) {
+		v2->sensor_res.width = sink_fmt->width;
+		v2->sensor_res.height = sink_fmt->height;
+		v2->sensor_res.code = sink_fmt->code;
+	}
+	v2->sensor_res.interval = v1->sensor_res.interval;
+	v2->sensor_res.hblank = v1->sensor_res.hblank;
+	v2->sensor_res.vblank = v1->sensor_res.vblank;
+	v2->sensor_res.pixel_rate = v1->sensor_res.pixel_rate;
+	v2->sensor_res.cust_pixel_rate = v1->sensor_res.cust_pixel_rate;
+	v2->sensor_res.driver_buffered_pixel_rate =
+		v1->sensor_res.driver_buffered_pixel_rate;
+	v2->raw_res.feature = v1->raw_res.feature;
+	v2->raw_res.strategy = v1->raw_res.strategy;
+	v2->raw_res.raw_max = v1->raw_res.raw_max;
+	v2->raw_res.raw_min = v1->raw_res.raw_min;
+	v2->raw_res.raw_used = v1->raw_res.raw_used;
+	v2->raw_res.bin = v1->raw_res.bin;
+	v2->raw_res.path_sel = v1->raw_res.path_sel;
+	v2->raw_res.pixel_mode = v1->raw_res.pixel_mode;
+	v2->raw_res.throughput = v1->raw_res.throughput;
+}
+
 static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct mtk_cam_resource *user_res;
@@ -240,12 +346,21 @@ static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
 	dev = pipeline->raw->devs[pipeline->id];
 
 	if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC) {
-		user_res = (struct mtk_cam_resource *)ctrl->p_new.p;
-		user_res->sensor_res = pipeline->user_res.sensor_res;
-		user_res->raw_res = pipeline->user_res.raw_res;
-		if (user_res->sink_fmt)
-			ret = mtk_cam_res_copy_fmt_to_user(pipeline, user_res,
-						     &pipeline->res_config.sink_fmt);
+		if (ctrl->elems == sizeof_u32(struct mtk_cam_resource_v2)) {
+			struct mtk_cam_resource_v2 *res_v2 = ctrl->p_new.p;
+
+			mtk_cam_res_v1_to_v2(&pipeline->user_res,
+					     &pipeline->res_config.sink_fmt,
+					     res_v2);
+			res_v2->raw_res.hw_mode = pipeline->hw_mode;
+		} else if (ctrl->elems == sizeof_u32(struct mtk_cam_resource)) {
+			user_res = (struct mtk_cam_resource *)ctrl->p_new.p;
+			user_res->sensor_res = pipeline->user_res.sensor_res;
+			user_res->raw_res = pipeline->user_res.raw_res;
+			if (user_res->sink_fmt)
+				ret = mtk_cam_res_copy_fmt_to_user(pipeline, user_res,
+							     &pipeline->res_config.sink_fmt);
+		}
 	} else if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE) {
 		ctrl->val = pipeline->sensor_mode_update;
 		dev_info(dev,
@@ -580,13 +695,28 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 {
 	struct mtk_raw_pipeline *pipeline;
 	struct mtk_cam_resource *res_user;
+	struct mtk_cam_resource res_v1;
+	struct mtk_cam_resource_v2 *res_v2 = NULL;
 	struct v4l2_mbus_framefmt sink_fmt;
 	struct device *dev;
 	int ret = 0;
 
 	pipeline = mtk_cam_ctrl_handler_to_raw_pipeline(ctrl->handler);
 	dev = pipeline->raw->devs[pipeline->id];
-	res_user = (struct mtk_cam_resource *)ctrl->p_new.p;
+	if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource_v2)) {
+		if (pipeline->id < RAW_PIPELINE_NUM)
+			s_raw_is_v2_res[pipeline->id] = true;
+		res_v2 = (struct mtk_cam_resource_v2 *)ctrl->p_new.p;
+		mtk_cam_res_v2_to_v1(res_v2, &res_v1, &sink_fmt);
+		pipeline->hw_mode = res_v2->raw_res.hw_mode;
+		res_user = &res_v1;
+	} else if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource)) {
+		if (pipeline->id < RAW_PIPELINE_NUM)
+			s_raw_is_v2_res[pipeline->id] = false;
+		res_user = (struct mtk_cam_resource *)ctrl->p_new.p;
+	} else {
+		return -EINVAL;
+	}
 
 	ret = mtk_cam_raw_res_store(pipeline, res_user);
 	pipeline->user_res = *res_user;
@@ -594,6 +724,10 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 		/* If the pipeline is streaming, pending the change */
 		dev_dbg(dev, "%s:pipe(%d): pending res calc has not been supported except bin\n",
 			__func__, pipeline->id);
+		if (res_v2) {
+			mtk_cam_res_v1_to_v2(res_user, &sink_fmt, res_v2);
+			res_v2->raw_res.hw_mode = pipeline->hw_mode;
+		}
 		return ret;
 	}
 
@@ -603,9 +737,11 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 		pipeline->feature_pending, pipeline->user_res.raw_res.feature,
 		pipeline->feature_active);
 
-	ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user, &sink_fmt);
-	if (ret)
-		return ret;
+	if (!res_v2) {
+		ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user, &sink_fmt);
+		if (ret)
+			return ret;
+	}
 
 	pipeline->res_config.sink_fmt = sink_fmt;
 	ret = mtk_cam_raw_try_res_ctrl(pipeline, res_user,
@@ -613,6 +749,12 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 
 	if (ret)
 		return -EINVAL;
+
+	pipeline->user_res = *res_user;
+	if (res_v2) {
+		mtk_cam_res_v1_to_v2(res_user, &sink_fmt, res_v2);
+		res_v2->raw_res.hw_mode = pipeline->hw_mode;
+	}
 
 	return ret;
 }
@@ -663,7 +805,9 @@ static int mtk_raw_set_res_ctrl(struct device *dev, struct v4l2_ctrl *ctrl,
 		pipeline->sync_id = *ctrl->p_new.p_s64;
 		break;
 	case V4L2_CID_MTK_CAM_MSTREAM_EXPOSURE:
-		pipeline->mstream_exposure = *(struct mt6895_cam_mstream_exposure *)ctrl->p_new.p;
+		memcpy(&pipeline->mstream_exposure, ctrl->p_new.p,
+		       min_t(size_t, ctrl->new_elems * sizeof(u32),
+			     sizeof(pipeline->mstream_exposure)));
 		pipeline->mstream_exposure.valid = 1;
 		break;
 	case V4L2_CID_MTK_CAM_HSF_EN:
@@ -694,19 +838,44 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 
 	switch (ctrl->id) {
 	case V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC:
-		res_user = (struct mtk_cam_resource *)ctrl->p_new.p;
+	{
+		struct mtk_cam_resource res_v1;
+		struct mtk_cam_resource_v2 *res_v2 = NULL;
+
+		if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource_v2)) {
+			if (pipeline->id < RAW_PIPELINE_NUM)
+				s_raw_is_v2_res[pipeline->id] = true;
+			res_v2 = (struct mtk_cam_resource_v2 *)ctrl->p_new.p;
+			mtk_cam_res_v2_to_v1(res_v2, &res_v1, &res_cfg.sink_fmt);
+			res_user = &res_v1;
+		} else if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource)) {
+			if (pipeline->id < RAW_PIPELINE_NUM)
+				s_raw_is_v2_res[pipeline->id] = false;
+			res_user = (struct mtk_cam_resource *)ctrl->p_new.p;
+		} else {
+			ret = -EINVAL;
+			break;
+		}
+
 		ret = mtk_cam_raw_res_store(pipeline, res_user);
 		if (ret)
 			break;
 
-		ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user,
-						     &res_cfg.sink_fmt);
-		if (ret) {
-			ret = 0;
-			/* only corret the user's input, it may be request-based try and set fmt */
-			dev_dbg(dev, "%s:pipe(%d): no sink_fmt from user, not calc res\n",
-				__func__, pipeline->id);
-			break;
+		if (res_v2) {
+			if (!res_cfg.sink_fmt.width || !res_cfg.sink_fmt.height) {
+				mtk_cam_res_v1_to_v2(res_user, &res_cfg.sink_fmt, res_v2);
+				break;
+			}
+		} else {
+			ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user,
+							     &res_cfg.sink_fmt);
+			if (ret) {
+				ret = 0;
+				/* only corret the user's input, it may be request-based try and set fmt */
+				dev_dbg(dev, "%s:pipe(%d): no sink_fmt from user, not calc res\n",
+					__func__, pipeline->id);
+				break;
+			}
 		}
 
 		dev_dbg(dev, "%s:pipe(%d): res ctrl start\n", __func__,
@@ -715,6 +884,9 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 					       &res_cfg.sink_fmt);
 		if (ret)
 			break;
+		if (res_v2)
+			mtk_cam_res_v1_to_v2(res_user, &res_cfg.sink_fmt, res_v2);
+	}
 
 		dev_dbg(dev,
 				"%s:pipe(%d):streaming(%d), feature_pending(0x%llx), feature_active(0x%llx)\n",
@@ -737,6 +909,7 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 	case V4L2_CID_MTK_CAM_MSTREAM_EXPOSURE:
 	case V4L2_CID_MTK_CAM_FEATURE:
 	case V4L2_CID_MTK_CAM_CAMSYS_HW_MODE:
+	case V4L2_CID_MTK_SUBDEV_S_FMT:
 		ret = 0;
 		break;
 	default:
@@ -799,6 +972,22 @@ static int mtk_raw_set_ctrl(struct v4l2_ctrl *ctrl)
 			pipeline->hw_mode);
 
 		ret = 0;
+	}
+		break;
+	case V4L2_CID_MTK_SUBDEV_S_FMT:
+	{
+		struct v4l2_subdev_format *fmt = ctrl->p_new.p;
+		unsigned int idx = pipeline->id;
+
+		BUILD_BUG_ON(sizeof(*fmt) != 88);
+		if (idx < RAW_PIPELINE_NUM) {
+			s_raw_is_v2_res[idx] = true;
+			if (fmt->which == V4L2_SUBDEV_FORMAT_TRY && !s_raw_try_inited[idx]) {
+				memcpy(s_raw_try_cfg[idx], pipeline->cfg, sizeof(s_raw_try_cfg[idx]));
+				s_raw_try_inited[idx] = true;
+			}
+		}
+		ret = mtk_raw_set_fmt(&pipeline->subdev, NULL, fmt);
 	}
 		break;
 	default:
@@ -1126,11 +1315,22 @@ static struct v4l2_ctrl_config cfg_res_ctrl = {
 	.ops = &cam_ctrl_ops,
 	.id = V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC,
 	.name = "resource ctrl",
-	.type = V4L2_CTRL_COMPOUND_TYPES, /* V4L2_CTRL_TYPE_U32,*/
+	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
+	.max = 0xffffffff,
+	.step = 1,
+	.dims = {sizeof_u32(struct mtk_cam_resource_v2)},
+};
+
+static const struct v4l2_ctrl_config cfg_subdev_s_fmt = {
+	.ops = &cam_ctrl_ops,
+	.id = V4L2_CID_MTK_SUBDEV_S_FMT,
+	.name = "subdev_s_fmt",
+	.type = V4L2_CTRL_TYPE_U32,
 	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof(struct mtk_cam_resource)},
+	.dims = {sizeof_u32(struct v4l2_subdev_format)},
 };
 
 static struct v4l2_ctrl_config cfg_res_update = {
@@ -1149,10 +1349,10 @@ static const struct v4l2_ctrl_config mstream_exposure = {
 	.id = V4L2_CID_MTK_CAM_MSTREAM_EXPOSURE,
 	.name = "mstream exposure",
 	.type = V4L2_CTRL_TYPE_U32,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xFFFFFFFF,
 	.step = 1,
-	.dims = {sizeof_u32(struct mt6895_cam_mstream_exposure)},
+	.dims = {sizeof_u32(struct mt6895_cam_mstream_exposure) + 1},
 };
 
 static const struct v4l2_ctrl_config mtk_cam_tg_flash_enable = {
@@ -3334,8 +3534,14 @@ mtk_raw_pipeline_get_fmt(struct mtk_raw_pipeline *pipe,
 			 int padid, int which)
 {
 	/* format invalid and return default format */
-	if (which == V4L2_SUBDEV_FORMAT_TRY)
-		return v4l2_subdev_state_get_format(cfg, padid);
+	if (which == V4L2_SUBDEV_FORMAT_TRY) {
+		if (cfg)
+			return v4l2_subdev_state_get_format(cfg, padid);
+		if (pipe->id < RAW_PIPELINE_NUM && padid >= 0 &&
+		    padid < MTK_RAW_PIPELINE_PADS_NUM)
+			return &s_raw_try_cfg[pipe->id][padid].mbus_fmt;
+		return &pipe->cfg[0].mbus_fmt;
+	}
 
 	if (WARN_ON(padid >= pipe->subdev.entity.num_pads))
 		return &pipe->cfg[0].mbus_fmt;
@@ -3349,8 +3555,14 @@ mtk_raw_pipeline_get_selection(struct mtk_raw_pipeline *pipe,
 			       int pad, int which)
 {
 	/* format invalid and return default format */
-	if (which == V4L2_SUBDEV_FORMAT_TRY)
-		return v4l2_subdev_state_get_crop(cfg, pad);
+	if (which == V4L2_SUBDEV_FORMAT_TRY) {
+		if (cfg)
+			return v4l2_subdev_state_get_crop(cfg, pad);
+		if (pipe->id < RAW_PIPELINE_NUM && pad >= 0 &&
+		    pad < MTK_RAW_PIPELINE_PADS_NUM)
+			return &s_raw_try_cfg[pipe->id][pad].crop;
+		return &pipe->cfg[0].crop;
+	}
 
 	if (WARN_ON(pad >= pipe->subdev.entity.num_pads))
 		return &pipe->cfg[0].crop;
@@ -3383,10 +3595,25 @@ bool mtk_raw_fmt_get_res(struct v4l2_subdev *sd,
 		return false;
 	}
 
-	if (copy_from_user(res, user_ptr, sizeof(*res))) {
-		dev_info(sd->v4l2_dev->dev, "%s: copy_from_user failedm user_ptr:%p\n",
-			__func__, user_ptr);
-		return false;
+	{
+		struct mtk_raw_pipeline *pipe =
+			container_of(sd, struct mtk_raw_pipeline, subdev);
+
+		if (pipe->id < RAW_PIPELINE_NUM && s_raw_is_v2_res[pipe->id]) {
+			struct mtk_cam_resource_v2 res_v2;
+
+			if (copy_from_user(&res_v2, user_ptr, sizeof(res_v2))) {
+				dev_info(sd->v4l2_dev->dev,
+					 "%s: copy_from_user v2 failed user_ptr:%p\n",
+					 __func__, user_ptr);
+				return false;
+			}
+			mtk_cam_res_v2_to_v1(&res_v2, res, NULL);
+		} else if (copy_from_user(res, user_ptr, sizeof(*res))) {
+			dev_info(sd->v4l2_dev->dev, "%s: copy_from_user failedm user_ptr:%p\n",
+				__func__, user_ptr);
+			return false;
+		}
 	}
 
 	dev_dbg(sd->v4l2_dev->dev, "%s:sensor:%d/%d/%lld/%d/%d, raw:%lld/%d/%d/%d/%d/%d/%d/%d/%lld\n",
@@ -5788,6 +6015,7 @@ static void mtk_raw_pipeline_ctrl_setup(struct mtk_raw_pipeline *pipe)
 		ctrl->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
 
 	v4l2_ctrl_new_custom(ctrl_hdlr, &mstream_exposure, NULL);
+	v4l2_ctrl_new_custom(ctrl_hdlr, &cfg_subdev_s_fmt, NULL);
 	pipe->res_config.hwn_limit_max = hwn_limit.def;
 	pipe->res_config.frz_limit = frz_limit.def;
 	pipe->res_config.bin_limit = bin_limit.def;

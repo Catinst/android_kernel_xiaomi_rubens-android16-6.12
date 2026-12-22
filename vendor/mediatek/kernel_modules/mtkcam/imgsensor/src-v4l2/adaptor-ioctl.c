@@ -689,6 +689,53 @@ static int g_pclk(struct adaptor_ctx *ctx, void *arg)
 	return 0;
 }
 
+struct mtk_pclk_by_scenario_13t {
+	__u32 scenario_id;
+	__u32 pad;
+	__u64 pclk;
+};
+
+#define VIDIOC_MTK_G_PCLK_BY_SCENARIO_13T \
+	_IOWR('M', BASE_VIDIOC_PRIVATE + 2, struct mtk_pclk_by_scenario_13t)
+
+#define VIDIOC_MTK_G_PCLK_13T \
+	_IOR('M', BASE_VIDIOC_PRIVATE + 13, __u64)
+
+static int g_pclk_by_scenario_13t(struct adaptor_ctx *ctx, void *arg)
+{
+	struct mtk_pclk_by_scenario_13t *info = arg;
+	union feature_para para;
+	u32 pclk32 = 0;
+	u32 len = 0;
+
+	BUILD_BUG_ON(sizeof(*info) != 16);
+	para.u64[0] = info->scenario_id;
+	para.u64[1] = (u64)&pclk32;
+
+	subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_PIXEL_CLOCK_FREQ_BY_SCENARIO,
+		para.u8, &len);
+
+	info->pclk = pclk32;
+	return 0;
+}
+
+static int g_pclk_13t(struct adaptor_ctx *ctx, void *arg)
+{
+	__u64 *info = arg;
+	union feature_para para;
+	u32 len = 0;
+
+	para.u64[0] = 0;
+
+	subdrv_call(ctx, feature_control,
+		SENSOR_FEATURE_GET_PIXEL_CLOCK_FREQ,
+		para.u8, &len);
+
+	*info = (u32)para.u64[0];
+	return 0;
+}
+
 static int g_binning_type(struct adaptor_ctx *ctx, void *arg)
 {
 	struct mtk_binning_type *info = arg;
@@ -1776,6 +1823,7 @@ static const struct ioctl_entry ioctl_list[] = {
 	/* GET */
 	{VIDIOC_MTK_G_DEF_FPS_BY_SCENARIO, g_def_fps_by_scenario},
 	{VIDIOC_MTK_G_PCLK_BY_SCENARIO, g_pclk_by_scenario},
+	{VIDIOC_MTK_G_PCLK_BY_SCENARIO_13T, g_pclk_by_scenario_13t},
 	{VIDIOC_MTK_G_LLP_FLL_BY_SCENARIO, g_llp_fll_by_scenario},
 	{VIDIOC_MTK_G_GAIN_RANGE_BY_SCENARIO, g_gain_range_by_scenario},
 	{VIDIOC_MTK_G_MIN_SHUTTER_BY_SCENARIO, g_min_shutter_by_scenario},
@@ -1784,6 +1832,7 @@ static const struct ioctl_entry ioctl_list[] = {
 	{VIDIOC_MTK_G_PDAF_INFO_BY_SCENARIO, g_pdaf_info_by_scenario},
 	{VIDIOC_MTK_G_LLP_FLL, g_llp_fll},
 	{VIDIOC_MTK_G_PCLK, g_pclk},
+	{VIDIOC_MTK_G_PCLK_13T, g_pclk_13t},
 	{VIDIOC_MTK_G_BINNING_TYPE, g_binning_type},
 	{VIDIOC_MTK_G_TEST_PATTERN_CHECKSUM, g_test_pattern_checksum},
 	{VIDIOC_MTK_G_BASE_GAIN_ISO_N_STEP, g_base_gain_iso_n_step},

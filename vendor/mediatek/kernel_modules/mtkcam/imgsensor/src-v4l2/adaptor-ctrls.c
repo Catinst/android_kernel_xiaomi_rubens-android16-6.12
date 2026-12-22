@@ -20,6 +20,77 @@
 #define sizeof_u32(__struct_name__) (sizeof(__struct_name__) / sizeof(u32))
 #define sizeof_u16(__struct_name__) (sizeof(__struct_name__) / sizeof(u16))
 
+/* === 13T (aristotle / MT6896 ISP7.1 v2) dual-ABI V4L2 sensor structs === */
+struct mtk_shutter_gain_sync_13t {
+	__u64 shutter;
+	__u32 gain;
+	__u32 _pad;
+};
+
+struct mtk_ihdr_shutter_gain_13t {
+	__u64 le_shutter;
+	__u64 se_shutter;
+	__u32 gain;
+	__u32 _pad;
+};
+
+struct mtk_shutter_frame_length_13t {
+	__u64 shutter;
+	__u32 frame_length;
+	__u32 auto_extend_en;
+};
+
+struct mtk_hdr_exposure_13t {
+	__u64 arr[IMGSENSOR_STAGGER_EXPOSURE_CNT];
+};
+
+struct mtk_hdr_ae_13t {
+	struct mtk_hdr_exposure_13t exposure;
+	struct mtk_hdr_gain gain;
+	__u32 _pad0;
+	struct mtk_hdr_exposure_13t w_exposure;
+	struct mtk_hdr_gain w_gain;
+	__u32 actions;
+	__u32 subsample_tags;
+	__u32 req_id;
+	__u32 _pad1;
+	__u32 _pad2;
+};
+
+struct mtk_seamless_switch_param_13t {
+	struct mtk_hdr_ae_13t ae_ctrl[2];
+	struct mtk_awb_gain awb_gain;
+	__u32 frame_length[2];
+	__u32 target_scenario_id;
+	__u32 _pad;
+};
+
+struct mtk_sensor_static_param_13t {
+	__u32 scenario_id;
+	__u32 fps;
+	__u32 orientation;
+	__u32 vblank;
+	__u32 hblank;
+	__u32 pixelrate;
+	__u32 cust_pixelrate;
+	__u32 ext0;
+	__u32 ext1;
+};
+
+static inline void mtk_hdr_ae_13t_to_v1(const struct mtk_hdr_ae_13t *src,
+					struct mtk_hdr_ae *dst)
+{
+	int i;
+
+	memset(dst, 0, sizeof(*dst));
+	for (i = 0; i < IMGSENSOR_STAGGER_EXPOSURE_CNT; i++) {
+		dst->exposure.arr[i] = (__u32)src->exposure.arr[i];
+		dst->gain.arr[i] = src->gain.arr[i];
+	}
+	dst->actions = src->actions;
+	dst->subsample_tags = src->subsample_tags;
+}
+
 #ifdef V4L2_CID_PD_PIXEL_REGION
 static int g_pd_pixel_region(struct adaptor_ctx *ctx, struct v4l2_ctrl *ctrl)
 {
@@ -759,10 +830,8 @@ static int push_do_ae_ctrl_delay_work(struct adaptor_ctx *ctx,
 	return 0;
 }
 
-static int s_ae_ctrl(struct v4l2_ctrl *ctrl)
+static int s_ae_ctrl_data(struct adaptor_ctx *ctx, struct mtk_hdr_ae *ae_ctrl)
 {
-	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
-	struct mtk_hdr_ae *ae_ctrl = ctrl->p_new.p;
 	enum IMGSENSOR_HDR_MODE_ENUM hdr_mode;
 
 	adaptor_logd(ctx, "E!\n");
@@ -790,6 +859,14 @@ static int s_ae_ctrl(struct v4l2_ctrl *ctrl)
 		else
 			return do_set_ae_ctrl(ctx, ae_ctrl);
 	}
+}
+
+static int s_ae_ctrl(struct v4l2_ctrl *ctrl)
+{
+	struct adaptor_ctx *ctx = ctrl_to_ctx(ctrl);
+	struct mtk_hdr_ae *ae_ctrl = ctrl->p_new.p;
+
+	return s_ae_ctrl_data(ctx, ae_ctrl);
 }
 
 static int _sensor_reset_s_stream(struct v4l2_ctrl *ctrl)
@@ -1299,39 +1376,73 @@ static int imgsensor_try_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MTK_SENSOR_STATIC_PARAM:
 	{
-		struct mtk_sensor_static_param *info = ctrl->p_new.p;
-		u32 val, len;
-		union feature_para para;
+		if (ctrl->new_elems == sizeof_u32(struct mtk_sensor_static_param_13t)) {
+			struct mtk_sensor_static_param_13t *info = ctrl->p_new.p;
+			u32 val = 0, len = 0;
+			union feature_para para;
 
-		if (info->scenario_id < ctx->mode_cnt) {
-			struct sensor_mode *mode = &ctx->mode[info->scenario_id];
+			BUILD_BUG_ON(sizeof(*info) != 36);
+			if (info->scenario_id < ctx->mode_cnt) {
+				struct sensor_mode *mode = &ctx->mode[info->scenario_id];
 
-			para.u64[0] = info->scenario_id;
-			para.u64[1] = (u64)&val;
+				para.u64[0] = info->scenario_id;
+				para.u64[1] = (u64)&val;
 
-			subdrv_call(ctx, feature_control,
-						SENSOR_FEATURE_GET_DEFAULT_FRAME_RATE_BY_SCENARIO,
-						para.u8, &len);
+				subdrv_call(ctx, feature_control,
+					SENSOR_FEATURE_GET_DEFAULT_FRAME_RATE_BY_SCENARIO,
+					para.u8, &len);
 
-			info->fps = val / 10;
+				info->fps = val / 10;
+				info->orientation = ctx->rotation;
+				info->vblank = get_mode_vb(ctx, mode);
+				info->hblank =
+					(((mode->linetime_in_ns_readout *
+						mode->mipi_pixel_rate) / 1000000000) - mode->width);
+				if (info->hblank < 1)
+					info->hblank = 1;
 
-			info->vblank = get_mode_vb(ctx, mode);
-
-			info->hblank =
-				(((mode->linetime_in_ns_readout *
-					mode->mipi_pixel_rate)/1000000000) - mode->width);
-
-			if (info->hblank < 1)
-				info->hblank = 1;
-
-			info->pixelrate = mode->mipi_pixel_rate;
-			info->cust_pixelrate = mode->cust_pixel_rate;
+				info->pixelrate = mode->mipi_pixel_rate;
+				info->cust_pixelrate = mode->cust_pixel_rate;
+			}
+			break;
 		}
+		if (ctrl->new_elems != sizeof_u32(struct mtk_sensor_static_param))
+			return -EINVAL;
+		{
+			struct mtk_sensor_static_param *info = ctrl->p_new.p;
+			u32 val = 0, len = 0;
+			union feature_para para;
 
-		adaptor_logd(ctx,
-			"X! [scenario %d]:fps: %d vb: %d hb: %d pixelrate: %d cust_pixel_rate: %d\n",
-			info->scenario_id, info->fps, info->vblank,
-			info->hblank, info->pixelrate, info->cust_pixelrate);
+			if (info->scenario_id < ctx->mode_cnt) {
+				struct sensor_mode *mode = &ctx->mode[info->scenario_id];
+
+				para.u64[0] = info->scenario_id;
+				para.u64[1] = (u64)&val;
+
+				subdrv_call(ctx, feature_control,
+							SENSOR_FEATURE_GET_DEFAULT_FRAME_RATE_BY_SCENARIO,
+							para.u8, &len);
+
+				info->fps = val / 10;
+
+				info->vblank = get_mode_vb(ctx, mode);
+
+				info->hblank =
+					(((mode->linetime_in_ns_readout *
+						mode->mipi_pixel_rate)/1000000000) - mode->width);
+
+				if (info->hblank < 1)
+					info->hblank = 1;
+
+				info->pixelrate = mode->mipi_pixel_rate;
+				info->cust_pixelrate = mode->cust_pixel_rate;
+			}
+
+			adaptor_logd(ctx,
+				"X! [scenario %d]:fps: %d vb: %d hb: %d pixelrate: %d cust_pixel_rate: %d\n",
+				info->scenario_id, info->fps, info->vblank,
+				info->hblank, info->pixelrate, info->cust_pixelrate);
+		}
 	}
 		break;
 	default:
@@ -1424,16 +1535,28 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MTK_STAGGER_AE_CTRL:
 		{
-			struct mtk_hdr_ae *ae_ctrl = ctrl->p_new.p;
-			ADAPTOR_SYSTRACE_BEGIN("SensorWorker::s_ae_ctrl %d %u %u %u %u %llu",
-				ctx->req_id,
-				ae_ctrl->exposure.le_exposure,
-				ae_ctrl->exposure.me_exposure,
-				ae_ctrl->gain.le_gain,
-				ae_ctrl->gain.me_gain,
-				CALC_LINE_TIME_IN_NS(ctx->subctx.pclk, ctx->subctx.line_length));
-			s_ae_ctrl(ctrl);
-			ADAPTOR_SYSTRACE_END();
+			if (ctrl->new_elems == sizeof_u32(struct mtk_hdr_ae_13t)) {
+				struct mtk_hdr_ae_13t *ae13 = ctrl->p_new.p;
+				struct mtk_hdr_ae ae_v1;
+
+				BUILD_BUG_ON(sizeof(*ae13) != 144);
+				mtk_hdr_ae_13t_to_v1(ae13, &ae_v1);
+				s_ae_ctrl_data(ctx, &ae_v1);
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_hdr_ae)) {
+				struct mtk_hdr_ae *ae_ctrl = ctrl->p_new.p;
+
+				ADAPTOR_SYSTRACE_BEGIN("SensorWorker::s_ae_ctrl %d %u %u %u %u %llu",
+					ctx->req_id,
+					ae_ctrl->exposure.le_exposure,
+					ae_ctrl->exposure.me_exposure,
+					ae_ctrl->gain.le_gain,
+					ae_ctrl->gain.me_gain,
+					CALC_LINE_TIME_IN_NS(ctx->subctx.pclk, ctx->subctx.line_length));
+				s_ae_ctrl(ctrl);
+				ADAPTOR_SYSTRACE_END();
+			} else {
+				return -EINVAL;
+			}
 		}
 		break;
 	case V4L2_CID_EXPOSURE_ABSOLUTE:
@@ -1546,10 +1669,25 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MTK_SHUTTER_GAIN_SYNC:
 		{
-			struct mtk_shutter_gain_sync *info = ctrl->p_new.p;
 			u64 fsync_exp[1] = {0}; /* needed by fsync set_shutter */
+			u32 shutter_val, gain_val;
 
-			para.u64[0] = info->shutter;
+			if (ctrl->new_elems == sizeof_u32(struct mtk_shutter_gain_sync_13t)) {
+				struct mtk_shutter_gain_sync_13t *info13 = ctrl->p_new.p;
+
+				BUILD_BUG_ON(sizeof(*info13) != 16);
+				shutter_val = (u32)info13->shutter;
+				gain_val = info13->gain;
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_shutter_gain_sync)) {
+				struct mtk_shutter_gain_sync *info = ctrl->p_new.p;
+
+				shutter_val = info->shutter;
+				gain_val = info->gain;
+			} else {
+				return -EINVAL;
+			}
+
+			para.u64[0] = shutter_val;
 			fsync_exp[0] = (u32)para.u64[0];
 			if (!chk_if_need_to_use_s_multi_exp_fl_by_fsync_mgr(
 					ctx, fsync_exp, 1)) {
@@ -1560,7 +1698,7 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 			}
 			notify_fsync_mgr_set_shutter(ctx, fsync_exp, 1);
 
-			para.u64[0] = info->gain;
+			para.u64[0] = gain_val;
 			subdrv_call(ctx, feature_control,
 				SENSOR_FEATURE_SET_GAIN,
 				para.u8, &len);
@@ -1579,11 +1717,22 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MTK_IHDR_SHUTTER_GAIN:
 		{
-			struct mtk_ihdr_shutter_gain *info = ctrl->p_new.p;
+			if (ctrl->new_elems == sizeof_u32(struct mtk_ihdr_shutter_gain_13t)) {
+				struct mtk_ihdr_shutter_gain_13t *info13 = ctrl->p_new.p;
 
-			para.u64[0] = info->le_shutter;
-			para.u64[1] = info->se_shutter;
-			para.u64[2] = info->gain;
+				BUILD_BUG_ON(sizeof(*info13) != 24);
+				para.u64[0] = (u32)info13->le_shutter;
+				para.u64[1] = (u32)info13->se_shutter;
+				para.u64[2] = info13->gain;
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_ihdr_shutter_gain)) {
+				struct mtk_ihdr_shutter_gain *info = ctrl->p_new.p;
+
+				para.u64[0] = info->le_shutter;
+				para.u64[1] = info->se_shutter;
+				para.u64[2] = info->gain;
+			} else {
+				return -EINVAL;
+			}
 			subdrv_call(ctx, feature_control,
 				SENSOR_FEATURE_SET_IHDR_SHUTTER_GAIN,
 				para.u8, &len);
@@ -1591,20 +1740,37 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MTK_HDR_SHUTTER:
 		{
-			struct mtk_hdr_exposure *info = ctrl->p_new.p;
+			if (ctrl->new_elems == sizeof_u32(struct mtk_hdr_exposure_13t)) {
+				struct mtk_hdr_exposure_13t *in13 = ctrl->p_new.p;
+				struct mtk_hdr_exposure exp_v1;
+				int k;
 
-			set_hdr_exposure_dual(ctx, info);
+				BUILD_BUG_ON(sizeof(*in13) != 40);
+				for (k = 0; k < IMGSENSOR_STAGGER_EXPOSURE_CNT; k++)
+					exp_v1.arr[k] = (u32)in13->arr[k];
+				set_hdr_exposure_dual(ctx, &exp_v1);
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_hdr_exposure)) {
+				struct mtk_hdr_exposure *info = ctrl->p_new.p;
+
+				set_hdr_exposure_dual(ctx, info);
+			} else {
+				return -EINVAL;
+			}
 		}
 		break;
 	case V4L2_CID_MTK_SHUTTER_FRAME_LENGTH:
 		{
-			struct mtk_shutter_frame_length *info = ctrl->p_new.p;
+			if (ctrl->new_elems == sizeof_u32(struct mtk_shutter_frame_length_13t)) {
+				BUILD_BUG_ON(sizeof(struct mtk_shutter_frame_length_13t) != 16);
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_shutter_frame_length)) {
+				struct mtk_shutter_frame_length *info = ctrl->p_new.p;
 
-			para.u64[0] = info->shutter;
-			para.u64[1] = info->frame_length;
-			para.u64[2] = info->auto_extend_en;
-
-			// TODO: remove CID
+				para.u64[0] = info->shutter;
+				para.u64[1] = info->frame_length;
+				para.u64[2] = info->auto_extend_en;
+			} else {
+				return -EINVAL;
+			}
 		}
 		break;
 	case V4L2_CID_MTK_PDFOCUS_AREA:
@@ -1632,9 +1798,21 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_MTK_HDR_TRI_SHUTTER:
 		{
-			struct mtk_hdr_exposure *info = ctrl->p_new.p;
+			if (ctrl->new_elems == sizeof_u32(struct mtk_hdr_exposure_13t)) {
+				struct mtk_hdr_exposure_13t *in13 = ctrl->p_new.p;
+				struct mtk_hdr_exposure exp_v1;
+				int k;
 
-			set_hdr_exposure_tri(ctx, info);
+				for (k = 0; k < IMGSENSOR_STAGGER_EXPOSURE_CNT; k++)
+					exp_v1.arr[k] = (u32)in13->arr[k];
+				set_hdr_exposure_tri(ctx, &exp_v1);
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_hdr_exposure)) {
+				struct mtk_hdr_exposure *info = ctrl->p_new.p;
+
+				set_hdr_exposure_tri(ctx, info);
+			} else {
+				return -EINVAL;
+			}
 		}
 		break;
 	case V4L2_CID_MTK_HDR_TRI_GAIN:
@@ -1676,7 +1854,8 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 	case V4L2_CID_START_SEAMLESS_SWITCH:
 		{
-			struct mtk_seamless_switch_param *info = ctrl->p_new.p;
+			struct mtk_seamless_switch_param info_v1;
+			struct mtk_seamless_switch_param *info;
 			u64 fsync_exp[5] = {0}; /* preventing drv modified exp value */
 			u32 orig_scen_id = ctx->subctx.current_scenario_id;
 			u32 orig_readout_time_us =
@@ -1685,6 +1864,26 @@ static int imgsensor_set_ctrl(struct v4l2_ctrl *ctrl)
 				/1000);
 			u64 time_boot = ktime_get_boottime_ns();
 			u64 time_mono = ktime_get_ns();
+
+			if (ctrl->new_elems == sizeof_u32(struct mtk_seamless_switch_param_13t)) {
+				struct mtk_seamless_switch_param_13t *in13 = ctrl->p_new.p;
+
+				BUILD_BUG_ON(sizeof(*in13) != 320);
+				memset(&info_v1, 0, sizeof(info_v1));
+				mtk_hdr_ae_13t_to_v1(&in13->ae_ctrl[0], &info_v1.ae_ctrl[0]);
+				mtk_hdr_ae_13t_to_v1(&in13->ae_ctrl[1], &info_v1.ae_ctrl[1]);
+#ifdef __XIAOMI_CAMERA__
+				info_v1.awb_gain = in13->awb_gain;
+#endif
+				info_v1.frame_length[0] = in13->frame_length[0];
+				info_v1.frame_length[1] = in13->frame_length[1];
+				info_v1.target_scenario_id = in13->target_scenario_id;
+				info = &info_v1;
+			} else if (ctrl->new_elems == sizeof_u32(struct mtk_seamless_switch_param)) {
+				info = ctrl->p_new.p;
+			} else {
+				return -EINVAL;
+			}
 
 			/* first, notify fsync cancel FL restore proc if needed */
 			notify_fsync_mgr_clear_fl_restore_info_if_needed(ctx);
@@ -2095,10 +2294,10 @@ static struct v4l2_ctrl_config cfg_ae_ctrl = {
 	.id = V4L2_CID_MTK_STAGGER_AE_CTRL,
 	.name = "ae_ctrl",
 	.type = V4L2_CTRL_TYPE_U32,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_hdr_ae)},
+	.dims = {sizeof_u32(struct mtk_hdr_ae_13t)},
 };
 
 static struct v4l2_ctrl_config cfg_fd_ctrl = {
@@ -2143,10 +2342,10 @@ static const struct v4l2_ctrl_config cfg_shutter_gain_sync = {
 	.id = V4L2_CID_MTK_SHUTTER_GAIN_SYNC,
 	.name = "shutter_gain_sync",
 	.type = V4L2_CTRL_TYPE_U32,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_shutter_gain_sync)},
+	.dims = {sizeof_u32(struct mtk_shutter_gain_sync_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_dual_gain = {
@@ -2164,9 +2363,10 @@ static const struct v4l2_ctrl_config cfg_ihdr_shutter_gain = {
 	.id = V4L2_CID_MTK_IHDR_SHUTTER_GAIN,
 	.name = "ihdr_shutter_gain",
 	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_ihdr_shutter_gain)},
+	.dims = {sizeof_u32(struct mtk_ihdr_shutter_gain_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_hdr_shutter = {
@@ -2174,9 +2374,10 @@ static const struct v4l2_ctrl_config cfg_hdr_shutter = {
 	.id = V4L2_CID_MTK_HDR_SHUTTER,
 	.name = "hdr_shutter",
 	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_hdr_exposure)},
+	.dims = {sizeof_u32(struct mtk_hdr_exposure_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_shutter_frame_length = {
@@ -2184,9 +2385,10 @@ static const struct v4l2_ctrl_config cfg_shutter_frame_length = {
 	.id = V4L2_CID_MTK_SHUTTER_FRAME_LENGTH,
 	.name = "shutter_frame_length",
 	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_shutter_frame_length)},
+	.dims = {sizeof_u32(struct mtk_shutter_frame_length_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_pdfocus_area = {
@@ -2214,9 +2416,10 @@ static const struct v4l2_ctrl_config cfg_hdr_tri_shutter = {
 	.id = V4L2_CID_MTK_HDR_TRI_SHUTTER,
 	.name = "hdr_tri_shutter",
 	.type = V4L2_CTRL_TYPE_U32,
+	.flags = V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_hdr_exposure)},
+	.dims = {sizeof_u32(struct mtk_hdr_exposure_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_hdr_tri_gain = {
@@ -2307,10 +2510,10 @@ static const struct v4l2_ctrl_config cfg_static_param = {
 	.id = V4L2_CID_MTK_SENSOR_STATIC_PARAM,
 	.name = "static param by scenario",
 	.type = V4L2_CTRL_TYPE_U32,
-	.flags = V4L2_CTRL_FLAG_VOLATILE,
-	.max = 0xffff,
+	.flags = V4L2_CTRL_FLAG_VOLATILE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
+	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_sensor_static_param)},
+	.dims = {sizeof_u32(struct mtk_sensor_static_param_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_start_seamless_switch = {
@@ -2318,10 +2521,10 @@ static const struct v4l2_ctrl_config cfg_start_seamless_switch = {
 	.id = V4L2_CID_START_SEAMLESS_SWITCH,
 	.name = "start_seamless_switch",
 	.type = V4L2_CTRL_TYPE_U32,
-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
 	.max = 0xffffffff,
 	.step = 1,
-	.dims = {sizeof_u32(struct mtk_seamless_switch_param)},
+	.dims = {sizeof_u32(struct mtk_seamless_switch_param_13t)},
 };
 
 static const struct v4l2_ctrl_config cfg_test_pattern_data = {

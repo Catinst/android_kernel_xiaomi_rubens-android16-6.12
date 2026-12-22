@@ -446,6 +446,7 @@ mtk_cam_translation_fault_callback(int port,
 				void *data);
 #endif
 
+bool mtk_cam_raw_is_v2_res(int pipe_id);
 extern struct platform_driver mtk_cam_raw_driver;
 extern struct platform_driver mtk_cam_yuv_driver;
 

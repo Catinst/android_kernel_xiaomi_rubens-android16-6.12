@@ -4745,6 +4745,28 @@ static void isp_tx_frame_worker(struct work_struct *work)
 
 	memcpy(frame_data, &req_stream_data->frame_params,
 	       sizeof(req_stream_data->frame_params));
+	if (ctx->pipe && mtk_cam_raw_is_v2_res(ctx->pipe->id)) {
+		for (i = 0; i < CAM_MAX_IMAGE_INPUT; i++) {
+			u32 f = frame_data->img_ins[i].fmt.format;
+
+			if (f >= MTKCAM_IPI_IMG_FMT_UFBC_NV12 &&
+			    f <= MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
+				frame_data->img_ins[i].fmt.format = f + 8;
+			else if (f >= MTKCAM_IPI_IMG_FMT_FG_BAYER8_3P &&
+				 f <= MTKCAM_IPI_IMG_FMT_FG_BAYER12_3P_PACKED)
+				frame_data->img_ins[i].fmt.format = f + 4;
+		}
+		for (i = 0; i < CAM_MAX_IMAGE_OUTPUT; i++) {
+			u32 f = frame_data->img_outs[i].fmt.format;
+
+			if (f >= MTKCAM_IPI_IMG_FMT_UFBC_NV12 &&
+			    f <= MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
+				frame_data->img_outs[i].fmt.format = f + 8;
+			else if (f >= MTKCAM_IPI_IMG_FMT_FG_BAYER8_3P &&
+				 f <= MTKCAM_IPI_IMG_FMT_FG_BAYER12_3P_PACKED)
+				frame_data->img_outs[i].fmt.format = f + 4;
+		}
+	}
 	frame_data->cur_workbuf_offset =
 		buf_entry->buffer.iova -
 		cam->ctxs[session->session_id].buf_pool.working_buf_iova;
@@ -5453,6 +5475,9 @@ int mtk_cam_s_data_dev_config(struct mtk_cam_request_stream_data *s_data,
 	mf_code = mf->code & 0xffff; /* todo: sensor mode issue, need patch */
 	cfg_in_param->raw_pixel_id = mtk_cam_get_sensor_pixel_id(mf_code);
 	cfg_in_param->fmt = mtk_cam_get_sensor_fmt(mf_code);
+	if (ctx->pipe && mtk_cam_raw_is_v2_res(ctx->pipe->id) &&
+	    cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
+		cfg_in_param->fmt += 8;
 	if (cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_UNKNOWN ||
 	    cfg_in_param->raw_pixel_id == MTKCAM_IPI_BAYER_PXL_ID_UNKNOWN) {
 		dev_dbg(dev, "unknown sd code:%d\n", mf_code);
@@ -5669,6 +5694,9 @@ int mtk_cam_dev_config(struct mtk_cam_ctx *ctx, bool streaming, bool config_pipe
 	mf_code = mf->code & 0xffff; /* todo: sensor mode issue, need patch */
 	cfg_in_param->raw_pixel_id = mtk_cam_get_sensor_pixel_id(mf_code);
 	cfg_in_param->fmt = mtk_cam_get_sensor_fmt(mf_code);
+	if (ctx->pipe && mtk_cam_raw_is_v2_res(ctx->pipe->id) &&
+	    cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_BAYER10_MIPI)
+		cfg_in_param->fmt += 8;
 	if (cfg_in_param->fmt == MTKCAM_IPI_IMG_FMT_UNKNOWN ||
 	    cfg_in_param->raw_pixel_id == MTKCAM_IPI_BAYER_PXL_ID_UNKNOWN) {
 		dev_info(dev, "unknown sd code:%d\n", mf_code);
