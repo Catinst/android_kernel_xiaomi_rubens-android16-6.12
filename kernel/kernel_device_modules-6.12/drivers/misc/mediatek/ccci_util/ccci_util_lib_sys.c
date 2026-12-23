@@ -257,9 +257,14 @@ static ssize_t kcfg_setting_show(char *buf)
 	} else if (actual_write >= 4096 - 16 - curr)
 		actual_write = 4096 - 16 - curr - 1;
 	curr += actual_write;
+	/*
+	 * Legacy ccci_mdinit scans five 0/1 entries, even on single-modem
+	 * platforms. Keep the absent MD2..MD5 slots explicitly disabled so
+	 * it does not scan beyond this value and invent a peer modem.
+	 */
 	/* Reserve 16 byte to store size info */
 	actual_write = snprintf(&buf[curr], 4096 - 16 - curr,
-		"[modem en]:%c\n", md_en);
+		"[modem en]:%c-0-0-0-0\n", md_en);
 	if (actual_write < 0) {
 		CCCI_UTIL_ERR_MSG(
 			"%s-%d:snprintf fail,actual_write=%d\n",
