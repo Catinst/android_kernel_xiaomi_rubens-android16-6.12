@@ -298,6 +298,7 @@ fail_stop_ctx:
 	mtk_cam_dev_req_cleanup(ctx, node->uid.pipe_id, VB2_BUF_STATE_QUEUED);
 	mtk_cam_stop_ctx(ctx, entity);
 fail_return_buffer:
+	dev_err(dev, "%s: %s failed: %d\n", __func__, node->desc.name, ret);
 	/* relese bufs by request */
 	return ret;
 }

@@ -540,6 +540,7 @@ static int ccu_set_voltage(struct regulator_dev *rdev,
 			&msg, sizeof(msg));
 	if (ret) {
 		WRITE_ONCE(data->power_uncertain, true);
+		dev_err(data->dev, "ISPDVFS UPDATE failed: %d\n", ret);
 		goto unlock_voltage;
 	}
 	data->current_dvfs.voltage_target = min_uV;
@@ -701,6 +702,7 @@ static int power_control(struct dvfs_driver_data *data, bool enable)
 			/* IPC failure may follow firmware acceptance. Keep power and
 			 * references; do not free an owner still visible to firmware. */
 			WRITE_ONCE(data->power_uncertain, true);
+			dev_err(data->dev, "ISPDVFS INIT failed: %d\n", ret);
 			return ret;
 		}
 		atomic_set(&data->ccu_power_on, true);
@@ -710,6 +712,7 @@ static int power_control(struct dvfs_driver_data *data, bool enable)
 			DVFS_CCU_UNINIT, &exit, sizeof(exit));
 	if (ret) {
 		WRITE_ONCE(data->power_uncertain, true);
+		dev_err(data->dev, "ISPDVFS UNINIT failed: %d\n", ret);
 		return ret;
 	}
 	release_ccu(h);
@@ -724,6 +727,7 @@ static int vmm_power_get(struct dvfs_driver_data *data)
 
 	mutex_lock(&data->power_lock);
 	if (READ_ONCE(data->power_uncertain)) {
+		dev_err(data->dev, "ISPDVFS get blocked by power_uncertain\n");
 		ret = -EIO;
 		goto out;
 	}

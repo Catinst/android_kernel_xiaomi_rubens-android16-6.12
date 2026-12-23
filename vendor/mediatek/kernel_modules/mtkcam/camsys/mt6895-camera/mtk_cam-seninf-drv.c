@@ -1257,7 +1257,8 @@ static int seninf_s_stream(struct v4l2_subdev *sd, int enable)
 		get_customized_pixel_rate(ctx, ctx->sensor_sd, &ctx->customized_pixel_rate);
 		ret = pm_runtime_get_sync(ctx->dev);
 		if (ret < 0) {
-			dev_info(ctx->dev, "%s pm_runtime_get_sync ret %d\n", __func__, ret);
+			dev_info(ctx->dev, "%s pm_runtime_get_sync ret %d runtime_error=%d\n",
+				 __func__, ret, READ_ONCE(ctx->dev->power.runtime_error));
 			pm_runtime_put_noidle(ctx->dev);
 			return ret;
 		}
@@ -1860,6 +1861,7 @@ static int runtime_resume(struct device *dev)
 		if (ctx->core->dfs.reg) {
 			ret = mtk_ispdvfs_regulator_enable(ctx->core->dfs.reg);
 			if (ret) {
+				dev_err(dev, "SENINF VMM enable failed: %d\n", ret);
 				core->refcnt--;
 				mutex_unlock(&core->mutex);
 				return ret;

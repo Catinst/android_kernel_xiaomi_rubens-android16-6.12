@@ -155,6 +155,15 @@ static int mtk_ccu_rproc_ipc_trigger(struct mtk_ccu *ccu,
 		loop_cnt++;
 		udelay(100);
 		if (loop_cnt > MTK_CCU_IPC_CMD_TIMEOUT_SPEC) {
+			/* Sample the ACK after the last delay before failing ISPDVFS.
+			 * ipc_send_lock still protects this transaction.
+			 */
+			if (msg->feature_type == MTK_CCU_FEATURE_ISPDVFS &&
+			    readl(&ccu->ccu_ipc.ccuIpcPtr->ack) != MTK_CCU_IPC_NO_ACK) {
+				dev_info(ccu->dev, "ISPDVFS final ACK mid(%u)\n",
+					 msg->msg_id);
+				break;
+			}
 			timeout = true;
 			break;
 		}
