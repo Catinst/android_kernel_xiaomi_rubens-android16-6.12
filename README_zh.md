@@ -1,4 +1,4 @@
-# Aurora Kernel（`android16-6.12`）｜Redmi K50 (`rubens`)
+# Aurora Kernel 6.12 R1｜Redmi K50 (`rubens`)
 
 <p align="center">
   <a href="README.md">English</a> | <b>简体中文</b>
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
-面向 **Redmi K50**（`rubens` / `22041211AC`，天玑 8100 / `MT6895`）的 Android GKI **6.12** 内核与厂商模块源码树（**Aurora Kernel `R1`**）。基于官方 AOSP ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / **KMI 6**）构建，完整通过官方 STG ABI 校验，不破坏 GKI 核心 ABI，原生运行于 **`SELinux Enforcing`**。
+面向 **Redmi K50**（`rubens` / `22041211AC`，天玑 8100 / `MT6895`）的 Android GKI **6.12** 内核与厂商模块源码树（**Aurora Kernel 6.12 R1**）。基于官方 AOSP ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / **KMI 6**）构建，完整通过官方 STG ABI 校验，不破坏 GKI 核心 ABI，原生运行于 **`SELinux Enforcing`**。
 
 ---
 
@@ -25,7 +25,7 @@
 | **适配机型** | Redmi K50（`rubens` / `22041211AC`） |
 | **平台芯片** | MediaTek 天玑 8100（`MT6895Z/TCZA`，ARM64） |
 | **内核基线** | 官方 ACK [`android16-6.12-2025-12_r1`](https://android.googlesource.com/kernel/common/+/67fe3c9df146f5752b3cd5c69c8e0460221a8018) — Linux **6.12.58** / **KMI 6** |
-| **内核版本** | `6.12.58-Aurora-R1`（`Snownights@FengYing`，通过 STG ABI 校验，完整保留 BTF 与 CFI） |
+| **内核版本** | `6.12.58-Aurora-R1` |
 | **工具链** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
 | **Root 与安全** | 外置 LKM **KernelSU 3.3.2**（UAPI 7），原生 **`SELinux Enforcing`** |
 | **模块覆盖率** | **313 / 313** 一阶段模块（`audit-modules.py` 严格审计：`0 errors`、`0 unresolved weak imports`） |
@@ -42,15 +42,15 @@
 |---|---|---|
 | **冷启动与系统底座** | ✅ 正常 | `sys.boot_completed=1` 全自动进桌面；KernelSU 3.3.2（UAPI 7）自动挂载 Mali r54p1（Vulkan 1.3）；内置 `mtk-wdt` `reboot-mode`（恢复 `adb reboot bootloader`）；补齐 `Hardware : MT6895`、`soc0/machine=MT6895`、`mtk-dvfsrc-devfreq` 与 `rubens_fpsgo_compat`（Scene V1–V3 兼容） |
 | **2K / 1080P 120Hz OLED** | ✅ 正常 | 移植三星 `panel-l11a-38-0a-0a-dsc-cmd`（CMD+DSC）；修复 `DSI_PHY_LCPAT=0x55`、首帧 `EVENT_STREAM_EOF`、60↔120Hz 切频 `EVENT_TE` 守卫及 HWC 分辨率模式校验 |
-| **PQ 色彩 / DC / 背景模糊** | ✅ 正常 | 补回 `mtk_drm_plane` 透明通道修复控制中心模糊；桥接 5.10 联发科 PQ DRM IOCTL 与双管线 CCORR；**DCfix1 + DCfix2** 同包 GCE 同步下发 CRC+DBV 并对齐原厂丝滑低亮度 `hw_bl` 曲线（`led=40..200 → hw_bl=46`，彻底根治低亮度 DC 偏红） |
+| **PQ 色彩 / DC / 背景模糊** | ✅ 正常 | 补回 `mtk_drm_plane` 透明通道修复控制中心模糊；桥接 5.10 联发科 PQ DRM IOCTL 与双管线 CCORR；**DCfix1 + DCfix2 + DCfix3** 同包 GCE 同步下发 CRC+DBV、对齐原厂丝滑低亮度 `hw_bl` 曲线（`led=40..200 → hw_bl=46`，根治低亮度 DC 偏红）并在亮度变化时唤醒 `PQServiceHAL` CCORR 中断（根治开 DC 拉高亮度受限） |
 | **触控与侧边指纹** | ✅ 正常 | 移植 ST `L11a_fts_spi` + `xiaomi_touch`（双击亮屏正常）；适配 Goodix `gf_spi_tee` / `fpc1022_tee`，1 MB TEEI 共享内存 + `CPU 7` 大核绑定（完整录入 ~15 秒，亮屏解锁 ~65 ms） |
 | **四摄相机与手电筒** | ✅ 正常 | 完整移植 K50 四摄（`imx582`/`s5k4h7`/`gc02m1`/`imx596`）、5 份 EEPROM、修复 IMX582 PDAF `496+gap2+1004` 布局、`wl2868c`、ISP 7.1（`mt6895-camera`/`imgsys`/`ccusys`）、硬件 FDVT（`mtk_aie`）、`dw9800v` 与 `ktd2687` 闪光灯，专业模式已验证 |
 | **硬件视频编解码** | ✅ 正常 | 移植 MT6895 5.10 V4L2 `mtk-vcodec-mt6895`（`/dev/video0` 解码、`/dev/video1` 编码，支持 4K H.264/HEVC）并对齐 VCP 邮箱；修复 `vdec_fmt_driver.c` 错误路径 `device_destroy()` UAF 与 `-EPROBE_DEFER` |
 | **67W 快充与双向 USB** | ✅ 正常 | 双 `sc8551` 电荷泵 + **双批次电量计兼容**（**`NFG1000B`** 与 **TI `BQ27Z561`** 修复 `ALT_MAC` SHA-256 认证覆写，实测快充电流可达 ~9.3 A）；恢复 `mi_thermal_interface`；修复双向 USB 拔插与 MTP 截断，启用 **USB 3.0 OTG (`xhci-mtk-hcd`)** |
-| **5G / Wi-Fi / 蓝牙 / NFC / GPS / 红外** | ✅ 正常 | 5G 基带（`ccci_dpmaif` / `ccci_ccif`）+ **MD1c EMI-MPU V2**（`GIC 266` 中断应答治基带 `0x3104`）、切换 K50 `b_t` 固件 flavor 并修复 P2P 扫描竞态（Wi-Fi、5 GHz 热点 `ap0`、蓝牙、小米互传正常）、GPS（`gps_drv_dl_v050`）、NFC（`nxp_i2c` + `p73` eSE 门卡）、红外遥控（`mtk_irtx_pwm`） |
+| **5G / Wi-Fi / 蓝牙 / NFC / GPS / 红外** | ✅ 正常 | 5G 基带（`ccci_dpmaif` / `ccci_ccif`）+ **MD1c EMI-MPU V2**（`GIC 266` 中断应答治基带 `0x3104`）+ **MD1-ABI-fix1** 保留五位 `[modem en]:%c-0-0-0-0` 兼容格式与 `ccci_fs` `EBUSY` 限流、切换 K50 `b_t` 固件 flavor 并修复 P2P 扫描竞态（Wi-Fi、5 GHz 热点 `ap0`、蓝牙、小米互传正常）、GPS（`gps_drv_dl_v050`）、NFC（`nxp_i2c` + `p73` eSE 门卡）、红外遥控（`mtk_irtx_pwm`） |
 | **音频 / 马达 / 传感器 / NPU** | ✅ 正常 | 双 `tfa9874` 外放、杜比全景声、32 项 ADSP IPI DMA 表与听筒/录音 `VAUD18` LDO；`aw86927` 线性马达 VBAT 补偿；SCP 5.10 邮箱与 `elliptic` 超声接近传感器；原生启用 MT6895 **APUSYS Midware 2.0 + `apu_top`** NPU |
 | **HyperOS 4 内存与墓碑** | ✅ 正常 | 纯开源 GKI 兼容 **`rubens_xswapd`**（基于 XArray 的 memcg 主动 ZRAM 回收与 `mctrl` 桥接，不破 KMI 6）；完整移植 **7 个 Xiaomi Millet 墓碑模块**（`millet_core`、`binder_gki`、`millet_binder`、`millet_hs`、`millet_pkg`、`millet_sig`、`millet_oem_cgroup`，Netlink 协议 30） |
-| **电源与 EL3 稳定性** | ✅ 已修复 | 修复 UFS 休眠 SMC 与供电模式；**WDT1** 在 `suspend_late`/`resume_early` 暂停 31 秒启动看门狗保障自然深睡（`s2idle`）不触发 HWT；在 `xiaomi_mt6895_common.dts` 与 `lpm-mhsp.c` 落地 **`s2idle` (`0x01011f01`) 双保险防护**，根治 cpuidle 误入 BL31 `SUSPEND_POWER_OFF` 引发的 `gpueb.c:217` EL3 断言随机重启，同时完整保留其余 6 级安全深睡态 |
+| **电源与 EL3 稳定性** | ✅ 已修复 | 修复 UFS 休眠 SMC 与供电模式；**WDT1** 在 `suspend_late`/`resume_early` 暂停 31 秒启动看门狗保障自然深睡（`s2idle`）不触发 HWT；在 `xiaomi_mt6895_common.dts` 与 `lpm-mhsp.c` 落地 **`s2idle` (`0x01011f01`) 双保险防护**，根治 cpuidle 误入 BL31 `SUSPEND_POWER_OFF` 引发的 `gpueb.c:217` EL3 断言随机重启，同时完整保留其余 6 级安全深睡态；消音 `ccci_fs`/FTS/`cm_mgr`/DISP 高频刷屏日志 |
 
 ### 已知限制
 

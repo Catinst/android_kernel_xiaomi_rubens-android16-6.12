@@ -1,4 +1,4 @@
-# Aurora Kernel (`android16-6.12`) for Redmi K50 (`rubens`)
+# Aurora Kernel 6.12 R1 for Redmi K50 (`rubens`)
 
 <p align="center">
   <b>English</b> | <a href="README_zh.md">简体中文</a>
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
-Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel `R1`**) for **Redmi K50** (`rubens` / `22041211AC`, MediaTek Dimensity 8100 / `MT6895`), built against official AOSP ACK `android16-6.12-2025-12_r1` (`6.12.58`, KMI 6) with full STG ABI compliance, zero out-of-tree GKI core ABI breakage, and native `SELinux Enforcing`.
+Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel 6.12 R1**) for **Redmi K50** (`rubens` / `22041211AC`, MediaTek Dimensity 8100 / `MT6895`), built against official AOSP ACK `android16-6.12-2025-12_r1` (`6.12.58`, KMI 6) with full STG ABI compliance, zero out-of-tree GKI core ABI breakage, and native `SELinux Enforcing`.
 
 ---
 
@@ -25,7 +25,7 @@ Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel `R1`**) for 
 | **Device** | Redmi K50 (`rubens` / `22041211AC`) |
 | **SoC** | MediaTek Dimensity 8100 (`MT6895Z/TCZA`, ARM64) |
 | **Kernel Baseline** | Official ACK [`android16-6.12-2025-12_r1`](https://android.googlesource.com/kernel/common/+/67fe3c9df146f5752b3cd5c69c8e0460221a8018) — Linux **6.12.58** / **KMI 6** |
-| **Kernel Version** | `6.12.58-Aurora-R1` (`Snownights@FengYing`, STG ABI verified, BTF & CFI preserved) |
+| **Kernel Version** | `6.12.58-Aurora-R1` |
 | **Toolchain** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
 | **Root / Security** | External LKM **KernelSU 3.3.2** (UAPI 7), native **`SELinux Enforcing`** |
 | **Module Coverage** | **313 / 313** stage-1 modules (`audit-modules.py`: `0 errors`, `0 unresolved weak imports`) |
@@ -42,15 +42,15 @@ All subsystems below have been verified on physical Redmi K50 hardware under `SE
 |---|---|---|
 | **Core Boot & System** | ✅ Working | Cold-boot `sys.boot_completed=1`; KernelSU 3.3.2 (UAPI 7) auto-mounts Mali r54p1 (Vulkan 1.3); `mtk-wdt` `reboot-mode` (`adb reboot bootloader`); `Hardware : MT6895` + `soc0/machine=MT6895` + `mtk-dvfsrc-devfreq` + `rubens_fpsgo_compat` (Scene V1–V3 compatibility) |
 | **2K / 1080P 120Hz OLED** | ✅ Working | Ported `panel-l11a-38-0a-0a-dsc-cmd` (Samsung 2K 120Hz CMD+DSC); fixed `DSI_PHY_LCPAT=0x55`, first-frame `EVENT_STREAM_EOF`, 60↔120Hz `EVENT_TE` guard, and HWC mode-index check |
-| **Display PQ / DC / Blur** | ✅ Working | Restored alpha blending for Control Center blur; bridged legacy 5.10 MediaTek PQ DRM IOCTLs & dual-pipe CCORR; **DCfix1 + DCfix2** atomic GCE CRC+DBV sync & silky low-brightness `hw_bl` alignment (`led=40..200 → hw_bl=46`, eliminating DC low-brightness pink tint) |
+| **Display PQ / DC / Blur** | ✅ Working | Restored alpha blending for Control Center blur; bridged legacy 5.10 MediaTek PQ DRM IOCTLs & dual-pipe CCORR; **DCfix1 + DCfix2 + DCfix3** atomic GCE CRC+DBV sync, silky low-brightness `hw_bl` alignment (`led=40..200 → hw_bl=46`, fixing DC pink tint), and `PQServiceHAL` CCORR IRQ wakeup on backlight rise (fixing DC high-brightness cap) |
 | **Touch & Side Fingerprint** | ✅ Working | Ported ST `L11a_fts_spi` + `xiaomi_touch` (DT2W works); Goodix `gf_spi_tee` & `fpc1022_tee` with 1 MB TEEI SHM and big-core (`CPU 7`) binding (~15 s full enrollment, ~65 ms unlock) |
 | **Quad Camera & Flash** | ✅ Working | Full K50 quad-camera stack (`imx582`/`s5k4h7`/`gc02m1`/`imx596`), 5 EEPROMs, IMX582 PDAF `496+gap2+1004` layout fix, `wl2868c`, ISP 7.1 (`mt6895-camera` / `imgsys` / `ccusys`), `mtk_aie` (FDVT), `dw9800v`, `ktd2687` flash, Pro mode verified |
 | **Hardware Video Codec** | ✅ Working | Ported MT6895 V4L2 `mtk-vcodec-mt6895` (`/dev/video0` dec, `/dev/video1` enc, 4K H.264/HEVC) with VCP mailbox alignment; fixed `vdec_fmt_driver.c` `device_destroy()` UAF & `-EPROBE_DEFER` |
 | **67W Fast Charge & USB** | ✅ Working | Dual `sc8551` charge pumps + dual-batch fuel-gauge support (**`NFG1000B`** & **TI `BQ27Z561`** SHA-256 `ALT_MAC` fix, verified up to ~9.3 A); `mtk_pd_charging` + `mi_thermal_interface`; dual-role USB (`mtu3`) + **USB 3.0 OTG (`xhci-mtk-hcd`)** + MTP >1 MB fix |
-| **5G / Wi-Fi / BT / NFC / GPS / IR** | ✅ Working | 5G modem (`ccci_dpmaif` / `ccci_ccif`) + **MD1c EMI-MPU V2** (`GIC 266` IRQ ack for `0x3104` modem stability), `b_t` firmware flavor & P2P scan race fix (Wi-Fi, 5 GHz Hotspot `ap0`, Bluetooth, Mi Share), GPS (`gps_drv_dl_v050`), NFC (`nxp_i2c` + `p73` eSE), IR blaster (`mtk_irtx_pwm`) |
+| **5G / Wi-Fi / BT / NFC / GPS / IR** | ✅ Working | 5G modem (`ccci_dpmaif` / `ccci_ccif`) + **MD1c EMI-MPU V2** (`GIC 266` IRQ ack for `0x3104` modem stability) + **MD1-ABI-fix1** five-slot `[modem en]:%c-0-0-0-0` format + `ccci_fs` `EBUSY` ratelimit, `b_t` firmware flavor & P2P scan race fix (Wi-Fi, 5 GHz Hotspot `ap0`, Bluetooth, Mi Share), GPS (`gps_drv_dl_v050`), NFC (`nxp_i2c` + `p73` eSE), IR blaster (`mtk_irtx_pwm`) |
 | **Audio / Haptics / Sensors / NPU** | ✅ Working | Dual `tfa9874` speakers, Dolby Atmos, 32-task ADSP IPI DMA table, earpiece/mic `VAUD18` LDO; `aw86927` VBAT compensation; SCP 5.10 mailbox + `elliptic` ultrasound proximity; MT6895 **APUSYS Midware 2.0 + `apu_top`** NPU |
 | **HyperOS 4 Memory & Freezer** | ✅ Working | Open-source GKI-compatible **`rubens_xswapd`** (proactive ZRAM reclaim + `mctrl` bridge, XArray per-memcg storage); **7 Xiaomi Millet tombstone modules** (`millet_core`, `binder_gki`, `millet_binder`, `millet_hs`, `millet_pkg`, `millet_sig`, `millet_oem_cgroup`, Netlink proto 30) |
-| **Power & EL3 Stability** | ✅ Fixed | UFS sleep SMC & regulator fix; **WDT1** `suspend_late`/`resume_early` boot watchdog pause for safe deep sleep (`s2idle`); **dual-defense `s2idle` (`0x01011f01`) fix** in `xiaomi_mt6895_common.dts` + `lpm-mhsp.c` preventing unguarded cpuidle entry into BL31 `SUSPEND_POWER_OFF` (`gpueb.c:217` EL3 panic), while preserving all 6 safe deep-idle states |
+| **Power & EL3 Stability** | ✅ Fixed | UFS sleep SMC & regulator fix; **WDT1** `suspend_late`/`resume_early` boot watchdog pause for safe deep sleep (`s2idle`); **dual-defense `s2idle` (`0x01011f01`) fix** in `xiaomi_mt6895_common.dts` + `lpm-mhsp.c` preventing unguarded cpuidle entry into BL31 `SUSPEND_POWER_OFF` (`gpueb.c:217` EL3 panic), while preserving all 6 safe deep-idle states; high-frequency `ccci_fs`/FTS/`cm_mgr`/DISP kernel log spam silenced |
 
 ### Known Limitations
 
