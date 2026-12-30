@@ -1,4 +1,4 @@
-# Aurora Kernel 6.12 R1 for Redmi K50 (`rubens`)
+# Aurora Kernel 6.12 R2 for Redmi K50 (`rubens`)
 
 <p align="center">
   <b>English</b> | <a href="README_zh.md">简体中文</a>
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
-Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel 6.12 R1**) for **Redmi K50** (`rubens` / `22041211AC`, MediaTek Dimensity 8100 / `MT6895`), built against official AOSP ACK `android16-6.12-2025-12_r1` (`6.12.58`, KMI 6) with full STG ABI compliance, zero out-of-tree GKI core ABI breakage, and native `SELinux Enforcing`.
+Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel 6.12 R2**) for **Redmi K50** (`rubens` / `22041211AC`, MediaTek Dimensity 8100 / `MT6895`), built against official AOSP ACK `android16-6.12-2025-12_r1` (`6.12.58`, KMI 6) with full STG ABI compliance, zero out-of-tree GKI core ABI breakage, and native `SELinux Enforcing`.
 
 ---
 
@@ -26,7 +26,7 @@ Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel 6.12 R1**) f
 | **Device** | Redmi K50 (`rubens` / `22041211AC`) |
 | **SoC** | MediaTek Dimensity 8100 (`MT6895Z/TCZA`, ARM64) |
 | **Kernel Baseline** | Official ACK [`android16-6.12-2025-12_r1`](https://android.googlesource.com/kernel/common/+/67fe3c9df146f5752b3cd5c69c8e0460221a8018) — Linux **6.12.58** / **KMI 6** |
-| **Kernel Version** | `6.12.58-Aurora-R1` |
+| **Kernel Version** | `6.12.58-Aurora-R2` |
 | **Toolchain** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
 | **Root / Security** | External LKM **KernelSU 3.3.2** (UAPI 7), native **`SELinux Enforcing`** |
 | **Module Coverage** | **311 / 311** stage-1 modules (`audit-modules.py`: `0 errors`, `0 unresolved weak imports`; `zsmalloc` built-in for `memcomp`) |

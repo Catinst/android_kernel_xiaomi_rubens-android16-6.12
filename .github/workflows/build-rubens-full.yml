@@ -95,7 +95,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/gki-device-cache
-          key: gki-device-6.12.58-aurora-r1-memcomp-r4-v1
+          key: gki-device-6.12.58-aurora-r2-v1
 
       - name: Unpack GKI device output (or build if cache miss)
         run: |
@@ -107,7 +107,7 @@ jobs:
             JOBS=$(nproc)
             bash kernel/xaga/scripts/gki-reference.sh config
             JOBS="$JOBS" bash kernel/xaga/scripts/gki-reference.sh build
-            JOBS="$JOBS" RUBENS_LOCALVERSION="-Aurora-R1" KBUILD_BUILD_USER=Snownights KBUILD_BUILD_HOST=FengYing bash kernel/xaga/scripts/gki-device-build.sh
+            JOBS="$JOBS" RUBENS_LOCALVERSION="-Aurora-R2" KBUILD_BUILD_USER=Snownights KBUILD_BUILD_HOST=FengYing bash kernel/xaga/scripts/gki-device-build.sh
           fi
           for flag in CONFIG_MEMCOMP=y 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' CONFIG_CRYPTO_ZSTD=y CONFIG_ZSMALLOC=y '# CONFIG_ZRAM is not set' '# CONFIG_ZSWAP is not set'; do
             grep -Fxq "$flag" out/gki-device/.config || { echo "Missing memcomp config flag: $flag" >&2; exit 1; }
