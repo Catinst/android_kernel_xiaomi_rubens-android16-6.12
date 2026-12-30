@@ -6,7 +6,7 @@
  * foreground fast-path hooks, and zero deep-sleep wakeup overhead.
  */
 
-#define pr_fmt(fmt) AURORA_ACE_TAG ": " fmt
+#define pr_fmt(fmt) "aurora_ace: " fmt
 
 #include <linux/atomic.h>
 #include <linux/init.h>
