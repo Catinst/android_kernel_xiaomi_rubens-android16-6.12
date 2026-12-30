@@ -1,0 +1,2052 @@
+diff --git a/include/linux/memcomp.h b/include/linux/memcomp.h
+--- a/include/linux/memcomp.h
++++ b/include/linux/memcomp.h
+@@ -45,6 +45,8 @@
+ #ifdef CONFIG_MEMCOMP
+ 
+ bool memcomp_available(void);
++/* Accounting only: ordinary VM swap must never wait for proactive policy. */
++void memcomp_account_swap_write(bool transport, unsigned int nr_pages);
+ /* Process context only, with no PTL or XArray lock held. */
+ bool memcomp_mincore(unsigned long token);
+ bool memcomp_release_folio_reclaim(struct folio *folio,
+@@ -203,6 +205,11 @@
+ 	return false;
+ }
+ 
++static inline void memcomp_account_swap_write(bool transport,
++					     unsigned int nr_pages)
++{
++}
++
+ static inline void memcomp_count_initial_compress(void)
+ {
+ }
+diff --git a/mm/memcomp.c b/mm/memcomp.c
+--- a/mm/memcomp.c
++++ b/mm/memcomp.c
+@@ -635,8 +635,11 @@
+ static bool memcomp_writeback_feedback_valid[MAX_NUMNODES];
+ /* Loop state: share of cold payloads a scope may drain, in 1/1024ths. */
+ static unsigned int memcomp_writeback_drain[MAX_NUMNODES];
+-/* Entries the off-reclaim drain still owes, settled once per period end. */
+-static unsigned long memcomp_writeback_carry[MAX_NUMNODES];
++/* Entries owed by the off-reclaim drain. Protected by the node's scope lock. */
++static struct mc4_carry {
++	unsigned long entries;
++	u64 generation;
++} memcomp_writeback_carry[MAX_NUMNODES];
+ static unsigned long memcomp_writeback_budget[MAX_NUMNODES];
+ /* Level gate latch, see MEMCOMP_WRITEBACK_GATE_START_PERMILLE. */
+ static atomic_t memcomp_writeback_gate_open = ATOMIC_INIT(0);
+@@ -1525,17 +1528,11 @@
+ 	if (!budget && cold_entries >= MEMCOMP_WRITEBACK_BATCH)
+ 		budget = 1;
+ 
+-	/* Preserve the FIFO second chance in every policy. */
+-	switch (mc3_snapshot().mode) {
+-	case 0:
+-		return 0;
+-	case 1:
+-		return DIV_ROUND_UP(budget, 2);
+-	case 3:
+-		return min(cold_entries, budget * 2);
+-	default:
+-		return budget;
+-	}
++	/* Enablement is checked by the caller's gate/request. Keep this pure
++	 * entry budget available to the existing KUnit math and feedback tests;
++	 * strength is applied once by the shared R4 submission budget.
++	 */
++	return budget;
+ }
+ 
+ /*
+@@ -1659,11 +1656,6 @@
+ 	unsigned long excess = 0;
+ 	struct mc3_policy policy = mc3_snapshot();
+ 
+-	if (!policy.mode) {
+-		*open = false;
+-		return 0;
+-	}
+-
+ 	start = (unsigned long)div64_u64((u64)total_pages *
+ 			policy.start, 1000);
+ 	stop = (unsigned long)div64_u64((u64)total_pages *
+@@ -1736,6 +1728,9 @@
+ 	    atomic_cmpxchg(&memcomp_writeback_gate_open, was, open) == was &&
+ 	    open)
+ 		memcomp_debug_inc(&memcomp_writeback_gate_opens);
++	/* Available-memory demand is independent of the old pool start gate. */
++	if (mc4_requested() && mc3_admit(false))
++		excess = in_pool;
+ 	if (!excess || !lru)
+ 		return 0;
+ 
+@@ -3715,6 +3710,30 @@
+ /* One slot's write: @nr members from @first, packed or one raw page. */
+ 
+ static DEFINE_MUTEX(memcomp_writeback_lock);
++/* Protected by W. A soft deadline stops new submissions, never completion. */
++static u64 mc4_pass_deadline_ns;
++
++static bool mc4_node_under_min(int nid)
++{
++	pg_data_t *pgdat;
++	bool found = false;
++	int z;
++
++	if (nid < 0 || nid >= MAX_NUMNODES || !node_state(nid, N_MEMORY))
++		return true;
++	pgdat = NODE_DATA(nid);
++	for (z = 0; z < MAX_NR_ZONES; z++) {
++		struct zone *zone = pgdat->node_zones + z;
++
++		if (!managed_zone(zone))
++			continue;
++		found = true;
++		if (zone_watermark_ok_safe(zone, 0, min_wmark_pages(zone),
++					   MAX_NR_ZONES - 1))
++			return false;
++	}
++	return found;
++}
+ /*
+  * Members of the written slots, in slot order, followed by those of the
+  * page still open - the ones from memcomp_writeback_open_first on,
+@@ -4067,11 +4086,13 @@
+ static void memcomp_writeback_drain_schedule(int nid)
+ {
+ 	struct memcomp_lru *lru;
++	struct mc4_carry *carry;
++	unsigned long flags;
+ 	unsigned long excess;
+ 	unsigned long quota;
+ 	u64 pool_bytes;
+ 
+-	if (!memcomp_is_enabled() || !total_swap_pages)
++	if (!memcomp_is_enabled() || !total_swap_pages || !mc3_snapshot().mode)
+ 		return;
+ 	if (nid < 0 || nid >= MAX_NUMNODES)
+ 		return;
+@@ -4097,8 +4118,20 @@
+ 	 */
+ 	pool_bytes = memcomp_pool_total_size();
+ 	excess = memcomp_writeback_gate_excess(nid, pool_bytes);
++	quota = min(quota, excess);
++
++	carry = &memcomp_writeback_carry[nid];
++	spin_lock_irqsave(&memcomp_writeback_scope_locks[nid], flags);
++	if (memcomp_writeback_scope_active(nid)) {
++		spin_unlock_irqrestore(&memcomp_writeback_scope_locks[nid], flags);
++		return;
++	}
++	/* A new scope handoff supersedes snapshots even if the value stays equal. */
++	carry->generation++;
++	carry->entries = excess ? max(carry->entries, quota) : 0;
++	spin_unlock_irqrestore(&memcomp_writeback_scope_locks[nid], flags);
++
+ 	if (!excess) {
+-		WRITE_ONCE(memcomp_writeback_carry[nid], 0);
+ 		/*
+ 		 * Nothing to drain, which is the one time the device may be
+ 		 * tidied - if swap is running short.
+@@ -4112,36 +4145,57 @@
+ 		}
+ 		return;
+ 	}
+-	quota = min(quota, excess);
+ 	if (!quota)
+ 		return;
+-
+-	if (quota > READ_ONCE(memcomp_writeback_carry[nid]))
+-		WRITE_ONCE(memcomp_writeback_carry[nid], quota);
+ 
+ 	queue_delayed_work(system_power_efficient_wq,
+ 			   &memcomp_writeback_drain_work,
+ 			   MEMCOMP_WRITEBACK_DRAIN_DELAY);
+ }
+ 
++static void mc4_carry_settle(struct mc4_carry *carry, struct mc4_carry snapshot,
++			     unsigned long freed, bool scope_active)
++{
++	if (scope_active || !snapshot.entries ||
++	    carry->generation != snapshot.generation)
++		return;
++	carry->entries = snapshot.entries - min(snapshot.entries, freed);
++}
++
++static void mc4_carry_commit(int nid, struct mc4_carry snapshot,
++			     unsigned long freed)
++{
++	if (!snapshot.entries)
++		return;
++
++	spin_lock_irq(&memcomp_writeback_scope_locks[nid]);
++	mc4_carry_settle(&memcomp_writeback_carry[nid], snapshot, freed,
++			 memcomp_writeback_scope_active(nid));
++	spin_unlock_irq(&memcomp_writeback_scope_locks[nid]);
++}
++
+ static void memcomp_writeback_drain_worker(struct work_struct *work)
+ {
+ 	unsigned int noreclaim_flag;
+-	bool more = false;
+ 	int nid;
+ 
+ 	(void)work;
+ 
+-	if (!memcomp_is_enabled() || !total_swap_pages)
++	if (!memcomp_is_enabled() || !mc3_snapshot().mode)
+ 		return;
+-	/* A full device is no drain, but exactly when a defrag pass helps. */
++	/* Only this sleepable worker samples CPU time and replenishes budgets. */
++	mutex_lock(&memcomp_writeback_lock);
++	mc4_poll();
++	mutex_unlock(&memcomp_writeback_lock);
++	if (!total_swap_pages)
++		goto rearm;
+ 	if (get_nr_swap_pages() <= 0)
+ 		goto defrag;
+ 
+ 	for_each_node_state(nid, N_MEMORY) {
+ 		struct memcomp_lru *lru = memcomp_lru_nid(nid);
++		struct mc4_carry carry;
+ 		unsigned long freed = 0;
+-		unsigned long scanned;
+ 		unsigned long excess;
+ 		unsigned long quota;
+ 		unsigned long limit;
+@@ -4149,8 +4203,13 @@
+ 		bool attempted = false;
+ 		int write_ret = 0;
+ 
+-		quota = READ_ONCE(memcomp_writeback_carry[nid]);
+-		if (!quota || !lru)
++		if (!lru)
++			continue;
++		spin_lock_irq(&memcomp_writeback_scope_locks[nid]);
++		carry = memcomp_writeback_carry[nid];
++		spin_unlock_irq(&memcomp_writeback_scope_locks[nid]);
++		quota = carry.entries;
++		if (!quota && !mc4_requested())
+ 			continue;
+ 		/*
+ 		 * The quota was settled against the pool as it was when the
+@@ -4160,7 +4219,8 @@
+ 		pool_bytes = memcomp_pool_total_size();
+ 		excess = memcomp_writeback_gate_excess(nid, pool_bytes);
+ 		if (!excess) {
+-			WRITE_ONCE(memcomp_writeback_carry[nid], 0);
++			/* A closed gate cancels the carry from this handoff. */
++			mc4_carry_commit(nid, carry, quota);
+ 			continue;
+ 		}
+ 		/*
+@@ -4171,47 +4231,54 @@
+ 		 * that would retry, so it has to re-arm itself rather than
+ 		 * wait to be armed.
+ 		 */
+-		if (memcomp_writeback_scope_active(nid)) {
+-			more = true;
++		if (memcomp_writeback_scope_active(nid))
+ 			continue;
+-		}
+-
+-		limit = min(memcomp_writeback_drain_slice(quota), excess);
++		if (!mc4_can_run())
++			break;
++		if (mc4_node_under_min(nid))
++			continue;
++
++		/* Scope carry and memory demand share the same scan window. */
++		limit = min(excess, mc4_scan_limit());
++		if (quota && !mc4_requested())
++			limit = min(limit, memcomp_writeback_drain_slice(quota));
++		if (!limit)
++			break;
+ 
+ 		noreclaim_flag = memalloc_noreclaim_save();
+ 		mutex_lock(&memcomp_writeback_lock);
+-		scanned = mc16_writeback_drain_queue(nid, lru, limit,
+-						     &freed, &write_ret,
+-						     &attempted);
++		mc16_writeback_drain_queue(nid, lru, limit, &freed, &write_ret,
++					   &attempted);
+ 		mutex_unlock(&memcomp_writeback_lock);
+ 		memalloc_noreclaim_restore(noreclaim_flag);
+ 
+ 		if (freed)
+ 			memcomp_pool_compact();
+-
+-		/*
+-		 * Only an empty queue or a device error ends the drain early.
+-		 * A pass can walk its whole slice without writing anything,
+-		 * and that is progress through the queue, not a reason to
+-		 * abandon the quota.
+-		 */
+-		if (!scanned || write_ret)
+-			quota = 0;
+-		else
+-			quota -= min(scanned, quota);
+-		(void)attempted;
+-		WRITE_ONCE(memcomp_writeback_carry[nid], quota);
+-		if (quota)
+-			more = true;
++		if (write_ret == -EIO)
++			mc4_note_io_error();
++		/* Only converted payloads satisfy the scope's settled demand. */
++		if (freed)
++			mc4_carry_commit(nid, carry, freed);
+ 	}
+ 
+ defrag:
+-	if (memcomp_writeback_defrag_pass())
+-		more = true;
+-	if (more)
++	/* Maintenance reads must yield too; demand faults are never gated. */
++	if (!mc4_requested() && mc4_can_run())
++		memcomp_writeback_defrag_pass();
++rearm:
++	if (mc3_snapshot().mode)
+ 		queue_delayed_work(system_power_efficient_wq,
+ 				   &memcomp_writeback_drain_work,
+-				   MEMCOMP_WRITEBACK_DRAIN_DELAY);
++				   msecs_to_jiffies(2000) + 1);
++}
++
++/* Called only after policy publication and outside the policy spinlock. */
++static void mc4_kick(void)
++{
++	if (!memcomp_available())
++		return;
++	mod_delayed_work(system_power_efficient_wq,
++			 &memcomp_writeback_drain_work, 0);
+ }
+ 
+ /*
+@@ -4461,6 +4528,8 @@
+ 	/* A direct-reclaim caller must never issue backing I/O. */
+ 	if (!current_is_kswapd())
+ 		return 0;
++	if (!mc4_can_run() || !mc4_scan_limit())
++		return 0;
+ 
+ 	/*
+ 	 * Outside a severe VM reclaim scope nothing is offered: MC_STORED
+@@ -4514,6 +4583,8 @@
+ 	if (!gfp_has_io_fs(sc->gfp_mask))
+ 		return SHRINK_STOP;
+ 	if (!current_is_kswapd())
++		return SHRINK_STOP;
++	if (!mc4_can_run() || mc4_node_under_min(sc->nid))
+ 		return SHRINK_STOP;
+ 
+ 	lru = memcomp_lru_nid(sc->nid);
+@@ -4549,7 +4620,10 @@
+ 	 * keeps reporting pressure until it is spent - the next shrinker call
+ 	 * in the same scope picks up where this one stopped.
+ 	 */
+-	writeback_limit = memcomp_writeback_pass_limit(sc->nid);
++	writeback_limit = min(memcomp_writeback_pass_limit(sc->nid),
++			     mc4_scan_limit());
++	if (!writeback_limit)
++		return SHRINK_STOP;
+ 	noreclaim_flag = memalloc_noreclaim_save();
+ 	mutex_lock(&memcomp_writeback_lock);
+ 	scanned = mc16_writeback_drain_queue(sc->nid, lru,
+@@ -4575,6 +4649,8 @@
+ 	}
+ 
+ 	sc->nr_scanned = scanned;
++	if (write_ret == -EIO)
++		mc4_note_io_error();
+ 	if (write_ret)
+ 		return freed ? freed : SHRINK_STOP;
+ 	return (scanned || freed) ? freed : SHRINK_STOP;
+@@ -5327,7 +5403,6 @@
+ 		memcomp_writeback_pool_bytes[i] = 0;
+ 		memcomp_writeback_feedback_valid[i] = false;
+ 		memcomp_writeback_drain[i] = 0;
+-		memcomp_writeback_carry[i] = 0;
+ 		memcomp_writeback_budget[i] = 0;
+ 	}
+ 
+@@ -5433,7 +5508,7 @@
+ 	}
+ 
+ #ifdef CONFIG_SWAP
+-	INIT_DELAYED_WORK(&memcomp_writeback_drain_work,
++	INIT_DEFERRABLE_WORK(&memcomp_writeback_drain_work,
+ 			  memcomp_writeback_drain_worker);
+ #endif
+ 	memcomp_meta_shrinker = shrinker_alloc(0, "memcomp-meta");
+@@ -5582,6 +5657,7 @@
+ 
+ 	BUILD_BUG_ON(MAX_NUMNODES > U16_MAX);
+ 	BUILD_BUG_ON(MEMCOMP_MAX_COMP_CTXS > BITS_PER_LONG);
++	mc4_hotplug_init();
+ 
+ 	/* Listen first, so a registration racing the check is not missed. */
+ 	memcomp_select.deadline = jiffies + MEMCOMP_COMPRESSOR_WAIT;
+@@ -6242,6 +6318,7 @@
+ 	&stat_attr.attr,
+ 	&compressor_attr.attr,
+ 	&mc3_policy_attr.attr,
++	&mc4_policy_attr.attr,
+ 	&mc3_stats_attr.attr,
+ 	&mc3_restore_attr.attr,
+ #ifdef CONFIG_MEMCOMP_DEBUG_STATS
+diff --git a/mm/memcomp/drain.h b/mm/memcomp/drain.h
+--- a/mm/memcomp/drain.h
++++ b/mm/memcomp/drain.h
+@@ -12,15 +12,23 @@
+ 			   int *write_retp, bool *attemptedp)
+ {
+ 	unsigned long scanned = 0;
++	bool deferred = false;
+ 
+ 	lockdep_assert_held(&memcomp_writeback_lock);
++	mc4_pass_deadline_ns = ktime_get_ns() + 8 * NSEC_PER_MSEC;
+ 	while (scanned < limit) {
+ 		struct mc16_writeback_member staged = { };
+ 		struct memcomp_ref ref;
++		struct mc16_view view;
+ 		unsigned int budget, before;
+ 		bool found;
+ 		int ret;
+ 
++		if (!mc4_can_run() || mc4_node_under_min(nid) ||
++		    ktime_get_ns() >= mc4_pass_deadline_ns) {
++			deferred = true;
++			break;
++		}
+ 		/* Leave headroom before claiming ownership under T. */
+ 		if (mc16_writeback_batch_full()) {
+ 			ret = mc16_writeback_batch_flush(freedp);
+@@ -32,10 +40,15 @@
+ 				break;
+ 			}
+ 		}
+-		budget = min_t(unsigned long, limit - scanned, UINT_MAX);
++		budget = min_t(unsigned long, limit - scanned, mc4_scan_limit());
++		if (!budget) {
++			deferred = true;
++			break;
++		}
+ 		before = budget;
+ 		found = mc16_fifo_select(fifo, &budget, &ref);
+ 		scanned += before - budget;
++		mc4_consume_scans(before - budget);
+ 		if (!found) {
+ 			/* A limit wider than u32 may need another bounded slice. */
+ 			if (!budget && scanned < limit) {
+@@ -49,12 +62,17 @@
+ 		mutex_lock(memcomp_lock_of(ref.token));
+ 		if (mc16_fifo_second_chance_locked(&ref))
+ 			ret = -EAGAIN;
++		else if (!mc16_view_locked(&ref, &view) ||
++			 !mc16_cold_enough(*view.flags, mc4_cold_seconds()))
++			ret = -EAGAIN;
+ 		else
+ 			ret = mc16_writeback_stage_locked(&ref, &staged);
+ 		mutex_unlock(memcomp_lock_of(ref.token));
+ 		if (!ret) {
+ 			*attemptedp = true;
+ 			ret = mc16_writeback_stage(&staged);
++			if (ret == -EAGAIN)
++				deferred = true;
+ 		}
+ 		/* stage consumes its own guard; this is the selector's guard. */
+ 		mc16_ref_put(&ref);
+@@ -77,6 +95,9 @@
+ 		if (ret == -ENOSPC)
+ 			memcomp_reclaim_writeback_stop(nid);
+ 	}
++	if (deferred && !*write_retp)
++		*write_retp = -EAGAIN;
++	mc4_pass_deadline_ns = 0;
+ 	return scanned;
+ }
+ #endif /* CONFIG_SWAP */
+diff --git a/mm/memcomp/format.h b/mm/memcomp/format.h
+--- a/mm/memcomp/format.h
++++ b/mm/memcomp/format.h
+@@ -10,6 +10,7 @@
+ #include <linux/stddef.h>
+ #include <linux/swap.h>
+ #include <linux/swapops.h>
++#include <linux/timekeeping.h>
+ #include <linux/types.h>
+ 
+ #include <asm/page.h>
+@@ -35,12 +36,14 @@
+ #define MC16_ORDER_MASK		GENMASK(8, 6)
+ #define MC16_F_REFERENCED	BIT(9)
+ #define MC16_F_INCOMPRESSIBLE	BIT(10)
+-#define MC16_RESERVED_MASK	GENMASK(15, 11)
++#define MC16_COLD_SHIFT		11
++#define MC16_COLD_MASK		GENMASK(14, MC16_COLD_SHIFT)
++#define MC16_RESERVED_MASK	BIT(15)
+ #define MC16_MAX_ORDER		4
+ #define MC16_MAX_PAGES		BIT(MC16_MAX_ORDER)
+ #define MC16_MODIFIER_MASK	(MC16_F_OWNER | MC16_F_RESIDENT | \
+ 				 MC16_F_REFRESH_PENDING | MC16_F_REFERENCED | \
+-				 MC16_F_INCOMPRESSIBLE)
++				 MC16_F_INCOMPRESSIBLE | MC16_COLD_MASK)
+ #define MC16_FLAGS_MASK		(MC16_STATE_MASK | MC16_ORDER_MASK | \
+ 				 MC16_MODIFIER_MASK)
+ 
+@@ -153,6 +156,36 @@
+ 	return (flags & MC16_ORDER_MASK) >> MC16_ORDER_SHIFT;
+ }
+ 
++static inline u16 mc16_cold_touch_at(u16 flags, u64 now_seconds)
++{
++	return (flags & ~MC16_COLD_MASK) |
++	       (((now_seconds >> 3) << MC16_COLD_SHIFT) & MC16_COLD_MASK);
++}
++
++static inline bool mc16_cold_enough_at(u16 flags, u32 seconds, u64 now_seconds)
++{
++	u32 stamp = (flags & MC16_COLD_MASK) >> MC16_COLD_SHIFT;
++	u32 delta = ((now_seconds >> 3) - stamp) &
++		    (MC16_COLD_MASK >> MC16_COLD_SHIFT);
++
++	/*
++	 * A bucket boundary can be crossed before a full 8s has elapsed.
++	 * Full wraps can hide age and defer a write until a later scan.
++	 */
++	return delta > seconds / 8;
++}
++
++static inline u16 mc16_cold_touch(u16 flags)
++{
++	return mc16_cold_touch_at(flags, ktime_get_boottime_ns() / NSEC_PER_SEC);
++}
++
++static inline bool mc16_cold_enough(u16 flags, u32 seconds)
++{
++	return mc16_cold_enough_at(flags, seconds,
++				   ktime_get_boottime_ns() / NSEC_PER_SEC);
++}
++
+ /* Only real payloads use bytes - 1; encoded zero means one payload byte. */
+ static inline bool mc16_length_encode(u64 bytes, u16 *encoded)
+ {
+diff --git a/mm/memcomp/governor.h b/mm/memcomp/governor.h
+new file mode 100644
+--- /dev/null
++++ b/mm/memcomp/governor.h
+@@ -0,0 +1,445 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MM_MEMCOMP_GOVERNOR_H
++#define _MM_MEMCOMP_GOVERNOR_H
++
++#include <linux/cpu.h>
++#include <linux/kernel_stat.h>
++#include <linux/sizes.h>
++#include <linux/tick.h>
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include <kunit/static_stub.h>
++#endif
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include <kunit/static_stub.h>
++#endif
++
++#define MC4_PERIOD_NS (2ULL * NSEC_PER_SEC)
++#define MC4_IOWAIT_BUSY 100U
++
++/* Numeric wb_stats ABI. Demand and node-local watermarks are evaluated by
++ * the callers and are not encoded in this global admission snapshot.
++ */
++enum mc4_defer {
++	MC4_READY = 0,
++	MC4_DISABLED = 1,
++	MC4_NO_SAMPLE = 2,
++	MC4_IO_BUSY = 3,
++	MC4_CPU_BUSY = 4,
++	MC4_WINDOW_LIMIT = 5,
++	MC4_IO_BACKOFF = 6,
++	MC4_DAY_LIMIT = 7,
++};
++
++struct mc4_governor {
++	u64 sample_ns, native_pages, retry_until;
++	ktime_t boot_offset;
++	u32 epoch, written, scanned;
++	u32 memory, cpu, iowait;
++	u8 tier, above[3], below[3], cpu_quiet;
++	bool baseline, valid, cpu_busy, io_busy;
++};
++
++struct mc4_cpu_time {
++	u64 busy, idle, iowait;
++	bool nohz_idle, nohz_iowait;
++};
++
++static struct mc4_governor mc4_state;
++/* Only the poll worker reads or writes CPU baselines, under cpus_read_lock. */
++static DEFINE_PER_CPU(struct mc4_cpu_time, mc4_cpu_baseline);
++static bool mc4_hotplug_failed;
++static atomic64_t mc4_vm_write_pages = ATOMIC64_INIT(0);
++static atomic64_t mc4_memcomp_submit_pages = ATOMIC64_INIT(0);
++
++void memcomp_account_swap_write(bool transport, unsigned int nr_pages)
++{
++	atomic64_add(nr_pages, transport ? &mc4_memcomp_submit_pages :
++					 &mc4_vm_write_pages);
++}
++
++static void mc4_clear_sample(struct mc4_governor *g)
++{
++	g->valid = false;
++	g->written = 0;
++	g->scanned = 0;
++	g->tier = 0;
++	g->cpu_busy = false;
++	g->io_busy = false;
++	g->cpu_quiet = 0;
++	memset(g->above, 0, sizeof(g->above));
++	memset(g->below, 0, sizeof(g->below));
++}
++
++static void mc4_reset_observation(struct mc4_governor *g)
++{
++	lockdep_assert_held(&mc3_lock);
++	g->epoch++;
++	g->baseline = false;
++	mc4_clear_sample(g);
++}
++
++static int mc4_cpu_changed(unsigned int cpu)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	mc4_reset_observation(&mc4_state);
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	return 0;
++}
++
++static void __init mc4_hotplug_init(void)
++{
++	unsigned long flags;
++	int ret;
++
++	ret = cpuhp_setup_state_nocalls(CPUHP_AP_ONLINE_DYN, "mm/memcomp:online",
++				       mc4_cpu_changed, mc4_cpu_changed);
++	if (ret >= 0)
++		return;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	mc4_hotplug_failed = true;
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	pr_warn("optional writeback disabled: CPU hotplug setup failed (%d)\n", ret);
++}
++
++static ktime_t mc4_boot_offset(void)
++{
++	/* The offset changes when timekeeping accounts for suspend time. */
++	return ktime_mono_to_any(0, TK_OFFS_BOOT);
++}
++
++static struct mc4_cpu_time mc4_read_cpu(int cpu)
++{
++	struct kernel_cpustat stat;
++	struct mc4_cpu_time t;
++	const u64 *k = stat.cpustat;
++	u64 idle_us, iowait_us;
++
++	kcpustat_cpu_fetch(&stat, cpu);
++	/* GUEST and GUEST_NICE are already part of USER and NICE. */
++	t.busy = k[CPUTIME_USER] + k[CPUTIME_NICE] + k[CPUTIME_SYSTEM] +
++		 k[CPUTIME_IRQ] + k[CPUTIME_SOFTIRQ] + k[CPUTIME_STEAL];
++	idle_us = get_cpu_idle_time_us(cpu, NULL);
++	iowait_us = get_cpu_iowait_time_us(cpu, NULL);
++	t.nohz_idle = idle_us != -1ULL;
++	t.nohz_iowait = iowait_us != -1ULL;
++	t.idle = t.nohz_idle ? idle_us * NSEC_PER_USEC : k[CPUTIME_IDLE];
++	t.iowait = t.nohz_iowait ? iowait_us * NSEC_PER_USEC : k[CPUTIME_IOWAIT];
++	return t;
++}
++
++static bool mc4_accumulate_cpu(struct mc4_cpu_time *delta,
++			       const struct mc4_cpu_time *before,
++			       const struct mc4_cpu_time *after)
++{
++	if (after->nohz_idle != before->nohz_idle ||
++	    after->nohz_iowait != before->nohz_iowait ||
++	    after->busy < before->busy || after->idle < before->idle ||
++	    after->iowait < before->iowait)
++		return false;
++
++	delta->busy += after->busy - before->busy;
++	delta->idle += after->idle - before->idle;
++	delta->iowait += after->iowait - before->iowait;
++	return true;
++}
++
++static void mc4_observe(struct mc4_governor *g, const struct mc3_policy *p,
++			u32 memory, u32 cpu, u32 iowait, u64 native_pages)
++{
++	u32 threshold[] = { p->mem_start, p->mem_mid, p->mem_critical };
++	u8 next = g->tier;
++	int i;
++
++	/* Count each threshold independently so adjacent bands do not erase
++	 * earlier evidence for a lower band.
++	 */
++	for (i = 0; i < ARRAY_SIZE(threshold); i++) {
++		u32 down = threshold[i] - min(threshold[i], 30U);
++
++		g->above[i] = memory >= threshold[i] ? min(g->above[i] + 1, 3) : 0;
++		g->below[i] = memory < down ? min(g->below[i] + 1, 3) : 0;
++	}
++	if (memory <= p->mem_stop) {
++		next = 0;
++	} else {
++		while (next && g->below[next - 1] == 3)
++			next--;
++		for (i = next; i < ARRAY_SIZE(threshold); i++)
++			if (g->above[i] >= (i == 2 ? 2 : 3))
++				next = i + 1;
++	}
++	g->tier = p->enabled ? next : 0;
++	if (cpu >= p->cpu_busy) {
++		g->cpu_busy = true;
++		g->cpu_quiet = 0;
++	} else if (g->cpu_busy && cpu <= p->cpu_busy - 100) {
++		if (++g->cpu_quiet == 2) {
++			g->cpu_busy = false;
++			g->cpu_quiet = 0;
++		}
++	} else {
++		g->cpu_quiet = 0;
++	}
++	g->memory = memory;
++	g->cpu = cpu;
++	g->iowait = iowait;
++	g->io_busy = iowait >= MC4_IOWAIT_BUSY || native_pages >= SZ_1M / PAGE_SIZE;
++	g->valid = true;
++	g->written = 0;
++	g->scanned = 0;
++}
++
++/* Sole caller is the deferrable work item, in process context. */
++static void mc4_poll(void)
++{
++	struct mc4_governor *g = &mc4_state;
++	struct mc4_cpu_time delta = {};
++	unsigned long flags, ram, avail;
++	u64 now, total, native;
++	ktime_t offset;
++	u32 epoch, memory;
++	bool comparable;
++	int cpu;
++
++	cpus_read_lock();
++	spin_lock_irqsave(&mc3_lock, flags);
++	now = ktime_get_ns();
++	offset = mc4_boot_offset();
++	if (mc4_hotplug_failed || (g->baseline && g->boot_offset == offset &&
++	    now - g->sample_ns < MC4_PERIOD_NS)) {
++		spin_unlock_irqrestore(&mc3_lock, flags);
++		goto unlock_cpus;
++	}
++	comparable = g->baseline && g->boot_offset == offset &&
++		     now - g->sample_ns <= 2 * MC4_PERIOD_NS;
++	epoch = g->epoch;
++	spin_unlock_irqrestore(&mc3_lock, flags);
++
++	for_each_online_cpu(cpu) {
++		struct mc4_cpu_time *before = &per_cpu(mc4_cpu_baseline, cpu);
++		struct mc4_cpu_time after = mc4_read_cpu(cpu);
++
++		if (comparable && !mc4_accumulate_cpu(&delta, before, &after))
++			comparable = false;
++		*before = after;
++	}
++	total = delta.busy + delta.idle + delta.iowait;
++	ram = totalram_pages();
++	avail = clamp_t(long, si_mem_available(), 0, ram);
++	memory = ram ? div64_u64((u64)(ram - avail) * 1000, ram) : 0;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	if (g->epoch == epoch && mc4_boot_offset() == offset) {
++		native = atomic64_read(&mc4_vm_write_pages);
++		if (comparable && total && ram)
++			mc4_observe(g, &mc3_config, memory,
++				    div64_u64(delta.busy * 1000, total),
++				    div64_u64(delta.iowait * 1000, total),
++				    native - g->native_pages);
++		else
++			mc4_clear_sample(g);
++		g->baseline = true;
++		g->native_pages = native;
++		g->boot_offset = offset;
++		g->sample_ns = ktime_get_ns();
++	}
++	spin_unlock_irqrestore(&mc3_lock, flags);
++unlock_cpus:
++	cpus_read_unlock();
++}
++
++static u32 mc4_remaining(const struct mc4_governor *g, const struct mc3_policy *p)
++{
++	static const u32 cap[] = { SZ_128K, SZ_512K, SZ_2M };
++	u32 bytes = g->cpu_busy ? SZ_32K : cap[p->strength - 1];
++
++	return bytes - min(bytes, g->written);
++}
++
++static bool mc4_sample_current(const struct mc4_governor *g, u64 now,
++			       ktime_t offset)
++{
++	return g->valid && g->boot_offset == offset &&
++	       now - g->sample_ns < MC4_PERIOD_NS;
++}
++
++static enum mc4_defer mc4_reason(const struct mc4_governor *g,
++				 const struct mc3_policy *p, u64 charged,
++				 u64 now, ktime_t offset)
++{
++	if (!p->enabled)
++		return MC4_DISABLED;
++	if (!mc4_sample_current(g, now, offset))
++		return MC4_NO_SAMPLE;
++	if (g->io_busy)
++		return MC4_IO_BUSY;
++	if (now < g->retry_until)
++		return MC4_IO_BACKOFF;
++	if (g->cpu_busy && g->tier < 3)
++		return MC4_CPU_BUSY;
++	if (!mc3_quota_has_page(p, charged))
++		return MC4_DAY_LIMIT;
++	if (mc4_remaining(g, p) < PAGE_SIZE)
++		return MC4_WINDOW_LIMIT;
++	return MC4_READY;
++}
++
++static bool mc4_requested(void)
++{
++	unsigned long flags;
++	bool requested;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	requested = mc4_state.tier > 0;
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	return requested;
++}
++
++static enum mc4_defer mc4_reason_locked(void)
++{
++	lockdep_assert_held(&mc3_lock);
++	mc3_roll_day();
++	return mc4_reason(&mc4_state, &mc3_config, mc3_charged,
++			  ktime_get_ns(), mc4_boot_offset());
++}
++
++static bool mc4_can_run(void)
++{
++	unsigned long flags;
++	bool ok;
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc4_can_run);
++#endif
++	spin_lock_irqsave(&mc3_lock, flags);
++	ok = mc4_reason_locked() == MC4_READY;
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	return ok;
++}
++
++static u32 mc4_scan_remaining(const struct mc4_governor *g,
++			      const struct mc3_policy *p)
++{
++	u32 cap = g->cpu_busy ? min(p->batch, 64U) : p->batch;
++
++	return cap - min(cap, g->scanned);
++}
++
++static unsigned long mc4_scan_limit(void)
++{
++	unsigned long flags, scans = 0;
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc4_scan_limit);
++#endif
++	spin_lock_irqsave(&mc3_lock, flags);
++	if (mc4_reason_locked() == MC4_READY)
++		scans = mc4_scan_remaining(&mc4_state, &mc3_config);
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	return scans;
++}
++
++static void mc4_consume_scans(unsigned int nr)
++{
++	unsigned long flags;
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc4_consume_scans, nr);
++#endif
++	spin_lock_irqsave(&mc3_lock, flags);
++	mc4_state.scanned += min_t(unsigned int, nr,
++		mc4_scan_remaining(&mc4_state, &mc3_config));
++	spin_unlock_irqrestore(&mc3_lock, flags);
++}
++
++static u32 mc4_profile_seconds(const struct mc3_policy *p, u8 tier)
++{
++	static const u8 cold[3][3] = { { 96, 64, 32 }, { 64, 32, 16 }, { 32, 16, 8 } };
++
++	return cold[p->cold_profile - 1][max_t(u8, tier, 1) - 1];
++}
++
++static u32 mc4_cold_seconds(void)
++{
++	unsigned long flags;
++	u32 seconds;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	seconds = mc4_profile_seconds(&mc3_config, mc4_state.tier);
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	return seconds;
++}
++
++static void mc4_charge_page(struct mc4_governor *g, u64 *charged)
++{
++	g->written += PAGE_SIZE;
++	*charged += PAGE_SIZE;
++}
++
++/* A failed submission can still cost a physical write. Do not refund it. */
++static bool mc4_take_page(void)
++{
++	unsigned long flags;
++	enum mc4_defer reason;
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc4_take_page);
++#endif
++	spin_lock_irqsave(&mc3_lock, flags);
++	reason = mc4_reason_locked();
++	if (reason == MC4_READY)
++		mc4_charge_page(&mc4_state, &mc3_charged);
++	else if (reason == MC4_DAY_LIMIT)
++		atomic64_inc(&mc3_quota_denied);
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	return reason == MC4_READY;
++}
++
++static void mc4_note_io_error(void)
++{
++	unsigned long flags;
++
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc4_note_io_error);
++#endif
++	spin_lock_irqsave(&mc3_lock, flags);
++	mc4_state.retry_until = ktime_get_ns() + 30ULL * NSEC_PER_SEC;
++	spin_unlock_irqrestore(&mc3_lock, flags);
++}
++
++static int mc4_append_stats(char *buf, int len)
++{
++	unsigned long flags;
++	struct mc4_governor g;
++	struct mc3_policy p;
++	enum mc4_defer reason;
++	u64 vm, memcomp, now, charged;
++	ktime_t offset;
++	u32 remaining = 0;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	g = mc4_state;
++	p = mc3_config;
++	charged = mc3_charged;
++	now = ktime_get_ns();
++	offset = mc4_boot_offset();
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	reason = mc4_reason(&g, &p, charged, now, offset);
++	if (p.enabled && mc4_sample_current(&g, now, offset))
++		remaining = mc4_remaining(&g, &p);
++	vm = atomic64_read(&mc4_vm_write_pages);
++	memcomp = atomic64_read(&mc4_memcomp_submit_pages);
++	return len + sysfs_emit_at(buf, len,
++		"abi 4\nmemory_permille %u\ncpu_permille %u\niowait_permille %u\n"
++		"tier %u\ncpu_busy %u\ndefer_reason %u\nvm_write_pages %llu\n"
++		"memcomp_submit_pages %llu\nswap_submit_pages %llu\n"
++		"window_remaining_bytes %u\ncold_seconds %u\n",
++		g.memory, g.cpu, g.iowait, (u32)g.tier, (u32)g.cpu_busy,
++		reason, vm, memcomp, vm + memcomp, remaining,
++		mc4_profile_seconds(&p, g.tier));
++}
++
++#endif /* _MM_MEMCOMP_GOVERNOR_H */
+diff --git a/mm/memcomp/load.h b/mm/memcomp/load.h
+--- a/mm/memcomp/load.h
++++ b/mm/memcomp/load.h
+@@ -40,8 +40,8 @@
+ 		ret = -EIO;
+ 		goto out;
+ 	}
+-	/* Reuse this T scope for the FIFO second-chance hint. */
+-	*view.flags |= MC16_F_REFERENCED;
++	/* Refresh both the FIFO second-chance hint and the last-touch stamp. */
++	*view.flags = mc16_cold_touch(*view.flags | MC16_F_REFERENCED);
+ 	word = *view.word;
+ 	if (state == MC16_SAMEFILL) {
+ 		mutex_unlock(memcomp_lock_of(ref->token));
+diff --git a/mm/memcomp/payload.h b/mm/memcomp/payload.h
+--- a/mm/memcomp/payload.h
++++ b/mm/memcomp/payload.h
+@@ -84,6 +84,8 @@
+ 	    view.record->nr_pages != nr_pages ||
+ 	    ref->token - view.record->token_base != page_idx)
+ 		return -ESTALE;
++	if (!mc16_flags_valid(*view.flags))
++		return -EIO;
+ 	old_state = mc16_flags_state(*view.flags);
+ 	if (old_state == MC16_WRITEBACK)
+ 		return -EAGAIN;
+@@ -109,7 +111,7 @@
+ 				 MC16_F_REFRESH_PENDING);
+ 	*view.word = payload->word;
+ 	*view.length = length;
+-	*view.flags = flags | new_state;
++	*view.flags = mc16_cold_touch(flags | new_state);
+ 	view.member->payload_charge = payload->charge;
+ 	mc16_payload_account(old_state, old_bytes, new_state, payload->bytes);
+ 	mc16_fifo_transition(ref, old_state, new_state);
+diff --git a/mm/memcomp/policy.h b/mm/memcomp/policy.h
+--- a/mm/memcomp/policy.h
++++ b/mm/memcomp/policy.h
+@@ -1,17 +1,33 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ #ifndef _MM_MEMCOMP_R3_POLICY_H
+ #define _MM_MEMCOMP_R3_POLICY_H
+-
+-/* No allocation or sleeping under the policy lock. Only cold reclaim,
+- * quota accounting and sysfs use it. Readers take one coherent snapshot.
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++#include <kunit/static_stub.h>
++#endif
++
++/* Configuration, daily charges and the writeback window share mc3_lock.
++ * No allocation or sleeping under this lock.
+  */
+ struct mc3_policy {
+-	u32 start, stop, fp_start, fp_stop, target, quota_mib, mode, batch;
++	u32 start, stop, fp_start, fp_stop, target, quota_mib, batch;
++	u32 mem_start, mem_mid, mem_critical, mem_stop, cpu_busy;
++	u32 enabled, cold_profile, strength;
++	u32 mode; /* Legacy projection, populated by mc3_snapshot(). */
+ };
+ static struct mc3_policy mc3_config = {
+-	MEMCOMP_WRITEBACK_GATE_START_PERMILLE, MEMCOMP_WRITEBACK_GATE_STOP_PERMILLE,
+-	MEMCOMP_WRITEBACK_GATE_FP_START_PERMILLE, MEMCOMP_WRITEBACK_GATE_FP_STOP_PERMILLE,
+-	MEMCOMP_WRITEBACK_LEVEL_PERMILLE, 0, 2, MEMCOMP_WRITEBACK_DRAIN_SLICE_MAX,
++	.start = MEMCOMP_WRITEBACK_GATE_START_PERMILLE,
++	.stop = MEMCOMP_WRITEBACK_GATE_STOP_PERMILLE,
++	.fp_start = MEMCOMP_WRITEBACK_GATE_FP_START_PERMILLE,
++	.fp_stop = MEMCOMP_WRITEBACK_GATE_FP_STOP_PERMILLE,
++	.target = MEMCOMP_WRITEBACK_LEVEL_PERMILLE,
++	.batch = MEMCOMP_WRITEBACK_DRAIN_SLICE_MAX,
++	.mem_start = 850,
++	.mem_mid = 900,
++	.mem_critical = 950,
++	.mem_stop = 800,
++	.cpu_busy = 600,
++	.cold_profile = 2,
++	.strength = 2,
+ };
+ static DEFINE_SPINLOCK(mc3_lock);
+ static u64 mc3_day, mc3_charged;
+@@ -25,9 +41,13 @@
+ 	struct mc3_policy p;
+ 	unsigned long flags;
+ 
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc3_snapshot);
++#endif
+ 	spin_lock_irqsave(&mc3_lock, flags);
+ 	p = mc3_config;
+ 	spin_unlock_irqrestore(&mc3_lock, flags);
++	p.mode = p.enabled ? p.strength : 0;
+ 	return p;
+ }
+ 
+@@ -43,22 +63,32 @@
+ 	}
+ }
+ 
+-/* Charge PAGE_SIZE immediately before submission. Failed I/O can still
+- * cost a flash write. Ordinary VM swap and filesystem traffic are separate.
+- */
++static bool mc3_quota_has_page(const struct mc3_policy *p, u64 charged)
++{
++	u64 limit = (u64)p->quota_mib << 20;
++
++	return !limit || charged <= limit - PAGE_SIZE;
++}
++
++static void mc4_kick(void);
++#include "governor.h"
++
++/* Keep the old demand latch independent of transient writeback deferrals. */
+ static bool mc3_admit(bool consume)
+ {
+ 	unsigned long flags;
+-	u64 limit;
+ 	bool ok;
+ 
++#ifdef CONFIG_MEMCOMP_KUNIT_TEST
++	KUNIT_STATIC_STUB_REDIRECT(mc3_admit, consume);
++#endif
++	if (consume)
++		return mc4_take_page();
++
+ 	spin_lock_irqsave(&mc3_lock, flags);
+ 	mc3_roll_day();
+-	limit = (u64)mc3_config.quota_mib << 20;
+-	ok = mc3_config.mode && (!limit || mc3_charged + PAGE_SIZE <= limit);
+-	if (ok && consume)
+-		mc3_charged += PAGE_SIZE;
+-	else if (!ok && mc3_config.mode)
++	ok = mc3_config.enabled && mc3_quota_has_page(&mc3_config, mc3_charged);
++	if (!ok && mc3_config.enabled)
+ 		atomic64_inc(&mc3_quota_denied);
+ 	spin_unlock_irqrestore(&mc3_lock, flags);
+ 	return ok;
+@@ -76,12 +106,13 @@
+ /* Bound every token before conversion. Reject trailing fields and embedded
+  * NULs, signs, partial policy updates and overflowing decimal strings.
+  */
+-static int mc3_parse(const char *buf, size_t n, u32 *values, unsigned int nr)
++static int mc3_parse_fields(const char *buf, size_t n, u32 *values,
++			    unsigned int nr, bool canonical)
+ {
+ 	unsigned int i;
+ 	size_t pos = 0;
+ 
+-	if (n && buf[n-1] == '\n')
++	if (n && buf[n - 1] == '\n')
+ 		n--;
+ 	for (i = 0; i < nr; i++) {
+ 		u32 v = 0;
+@@ -92,13 +123,78 @@
+ 				return -EINVAL;
+ 			v = 10 * v + buf[pos++] - '0';
+ 		}
+-		if (pos == begin || (i+1 < nr && (pos == n || buf[pos++] != ' ')))
++		if (pos == begin || (canonical && pos - begin > 1 && buf[begin] == '0') ||
++		    (i + 1 < nr && (pos == n || buf[pos++] != ' ')))
+ 			return -EINVAL;
+ 		values[i] = v;
+ 	}
+ 	return pos == n ? 0 : -EINVAL;
+ }
+ 
++static int mc3_parse(const char *buf, size_t n, u32 *values, unsigned int nr)
++{
++	return mc3_parse_fields(buf, n, values, nr, false);
++}
++
++static bool mc3_valid_common(const u32 *v, u32 batch)
++{
++	return v[1] && v[1] < v[0] && v[0] <= 1000 &&
++	       v[3] && v[3] < v[2] && v[2] <= 1000 &&
++	       v[4] && v[4] <= 1000 && v[5] <= 1048576 &&
++	       batch && batch <= MEMCOMP_WRITEBACK_DRAIN_SLICE_MAX;
++}
++
++static void mc3_apply_common(struct mc3_policy *p, const u32 *v, u32 batch)
++{
++	p->start = v[0];
++	p->stop = v[1];
++	p->fp_start = v[2];
++	p->fp_stop = v[3];
++	p->target = v[4];
++	p->quota_mib = v[5];
++	p->batch = batch;
++}
++
++static int mc4_parse_policy(const char *buf, size_t count, struct mc3_policy *p)
++{
++	u32 v[16];
++
++	if (mc3_parse_fields(buf, count, v, ARRAY_SIZE(v), true) ||
++	    v[0] != 4 || v[1] > 1 || !mc3_valid_common(v + 2, v[8]) ||
++	    !v[12] || v[12] >= v[9] || v[9] >= v[10] ||
++	    v[10] >= v[11] || v[11] >= 1000 ||
++	    v[13] < 100 || v[13] > 1000 || !v[14] || v[14] > 3 || !v[15] || v[15] > 3)
++		return -EINVAL;
++
++	mc3_apply_common(p, v + 2, v[8]);
++	p->enabled = v[1];
++	p->mem_start = v[9];
++	p->mem_mid = v[10];
++	p->mem_critical = v[11];
++	p->mem_stop = v[12];
++	p->cpu_busy = v[13];
++	p->cold_profile = v[14];
++	p->strength = v[15];
++	return 0;
++}
++
++static void mc3_apply_legacy(struct mc3_policy *p, const u32 *v)
++{
++	mc3_apply_common(p, v, v[7]);
++	p->enabled = !!v[6];
++	if (v[6])
++		p->strength = v[6];
++}
++
++static void mc4_policy_changed(void)
++{
++	lockdep_assert_held(&mc3_lock);
++	mc4_reset_observation(&mc4_state);
++	mc4_state.tier = 0;
++	mc4_state.cpu_busy = false;
++	atomic_set(&memcomp_writeback_gate_open, 0);
++}
++
+ static ssize_t policy_store(struct kobject *kobj, struct kobj_attribute *attr,
+ 			    const char *buf, size_t count)
+ {
+@@ -106,15 +202,42 @@
+ 	unsigned long flags;
+ 
+ 	if (mc3_parse(buf, count, v, ARRAY_SIZE(v)) ||
+-	    !v[1] || v[1] >= v[0] || v[0] > 1000 ||
+-	    !v[3] || v[3] >= v[2] || v[2] > 1000 ||
+-	    !v[4] || v[4] > 1000 || v[5] > 1048576 || v[6] > 3 ||
+-	    !v[7] || v[7] > MEMCOMP_WRITEBACK_DRAIN_SLICE_MAX)
++	    !mc3_valid_common(v, v[7]) || v[6] > 3)
+ 		return -EINVAL;
+-	spin_lock_irqsave(&mc3_lock, flags);
+-	mc3_config = (struct mc3_policy) {v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]};
+-	atomic_set(&memcomp_writeback_gate_open, 0);
+-	spin_unlock_irqrestore(&mc3_lock, flags);
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	mc3_apply_legacy(&mc3_config, v);
++	mc4_policy_changed();
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	mc4_kick();
++	return count;
++}
++
++static ssize_t policy_v4_show(struct kobject *kobj, struct kobj_attribute *attr,
++			      char *buf)
++{
++	struct mc3_policy p = mc3_snapshot();
++
++	return sysfs_emit(buf, "4 %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
++		p.enabled, p.start, p.stop, p.fp_start, p.fp_stop, p.target,
++		p.quota_mib, p.batch, p.mem_start, p.mem_mid, p.mem_critical,
++		p.mem_stop, p.cpu_busy, p.cold_profile, p.strength);
++}
++
++static ssize_t policy_v4_store(struct kobject *kobj, struct kobj_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct mc3_policy p = {};
++	unsigned long flags;
++
++	if (mc4_parse_policy(buf, count, &p))
++		return -EINVAL;
++
++	spin_lock_irqsave(&mc3_lock, flags);
++	mc3_config = p;
++	mc4_policy_changed();
++	spin_unlock_irqrestore(&mc3_lock, flags);
++	mc4_kick();
+ 	return count;
+ }
+ 
+@@ -146,7 +269,7 @@
+ 	MC3_STAT(write_errors);
+ 	MC3_STAT(read_errors);
+ #undef MC3_STAT
+-	return len;
++	return mc4_append_stats(buf, len);
+ }
+ 
+ /* Restore the high-water counter after a reboot. This operation may only
+@@ -171,6 +294,7 @@
+ 	return ret ? ret : count;
+ }
+ static struct kobj_attribute mc3_policy_attr = __ATTR(policy, 0600, policy_show, policy_store);
++static struct kobj_attribute mc4_policy_attr = __ATTR_RW_MODE(policy_v4, 0600);
+ static struct kobj_attribute mc3_stats_attr = __ATTR_RO(wb_stats);
+ static struct kobj_attribute mc3_restore_attr = __ATTR(wb_restore, 0200, NULL, wb_restore_store);
+ #endif
+diff --git a/mm/memcomp/storage.h b/mm/memcomp/storage.h
+--- a/mm/memcomp/storage.h
++++ b/mm/memcomp/storage.h
+@@ -851,7 +851,10 @@
+ 			initial = &request->payloads[i];
+ 			slot->word = initial->word;
+ 			slot->length = initial->bytes ? initial->bytes - 1 : 0;
+-			flags |= initial->bytes ? MC16_STORED : MC16_SAMEFILL;
++			if (initial->bytes)
++				flags = mc16_cold_touch(flags | MC16_STORED);
++			else
++				flags |= MC16_SAMEFILL;
+ 		}
+ 		/* Cache initialization completes only after caller accounting. */
+ 		refcount_set(&slot->refs, record ? 1 : 0);
+diff --git a/mm/memcomp/swapoff.h b/mm/memcomp/swapoff.h
+--- a/mm/memcomp/swapoff.h
++++ b/mm/memcomp/swapoff.h
+@@ -50,7 +50,7 @@
+ 		};
+ 		*view.word = payload->word;
+ 		*view.length = length;
+-		*view.flags = (*view.flags & ~MC16_STATE_MASK) | state;
++		*view.flags = mc16_cold_touch((*view.flags & ~MC16_STATE_MASK) | state);
+ 		if (view.member)
+ 			view.member->payload_charge = charged;
+ 		mc16_payload_account(MC16_SWAPPED, old.length, state, payload->bytes);
+diff --git a/mm/memcomp/tests/budget_packed_test.h b/mm/memcomp/tests/budget_packed_test.h
+--- a/mm/memcomp/tests/budget_packed_test.h
++++ b/mm/memcomp/tests/budget_packed_test.h
+@@ -69,6 +69,7 @@
+ 	f->bm = mc16_bm_begin(test, nr, false);
+ 	if (!f->bm)
+ 		return NULL;
++	mc16_test_budget_policy_setup(test);
+ 	if (kunit_add_action_or_reset(test, mc16_bpp_cleanup, f))
+ 		return NULL;
+ 	f->nr = nr;
+@@ -165,6 +166,8 @@
+ 
+ 	if (!fifo)
+ 		return -EINVAL;
++	for (unsigned int i = 0; i < f->nr; i++)
++		mc16_test_budget_age(&f->bm->page[i]);
+ 	noreclaim = memalloc_noreclaim_save();
+ 	mutex_lock(&memcomp_writeback_lock);
+ 	scanned = mc16_writeback_drain_queue(folio_nid(f->bm->page[0].folio), fifo,
+@@ -246,7 +249,8 @@
+ 	vm_fault_t ret;
+ 
+ 	ret = mc16_bm_fault(&f->bm->page[index], &unlocked);
+-	KUNIT_ASSERT_EQ(test, (__force unsigned int)ret, (__force unsigned int)VM_FAULT_NOPAGE);
++	KUNIT_ASSERT_EQ(test, (__force unsigned int)(ret & ~VM_FAULT_MAJOR),
++			(__force unsigned int)VM_FAULT_NOPAGE);
+ 	KUNIT_EXPECT_TRUE(test, unlocked);
+ 	mc16_bm_expect_bytes(test, f->bm, index, false);
+ 	if (__swap_count(f->swap) > 0)
+@@ -395,7 +399,8 @@
+ 		return;
+ 	}
+ 	for (i = 0; i < 4; i++) {
+-		KUNIT_EXPECT_EQ(test, (__force unsigned int)f->bm->worker[i].ret,
++		KUNIT_EXPECT_EQ(test,
++				(__force unsigned int)(f->bm->worker[i].ret & ~VM_FAULT_MAJOR),
+ 				(__force unsigned int)VM_FAULT_NOPAGE);
+ 		KUNIT_EXPECT_TRUE(test, f->bm->worker[i].unlocked);
+ 		mc16_bm_expect_bytes(test, f->bm, i, false);
+diff --git a/mm/memcomp/tests/budget_swapped_test.h b/mm/memcomp/tests/budget_swapped_test.h
+--- a/mm/memcomp/tests/budget_swapped_test.h
++++ b/mm/memcomp/tests/budget_swapped_test.h
+@@ -11,6 +11,40 @@
+ 	struct swap_info_struct *device[MC16_TEST_WORKERS];
+ 	bool real;
+ };
++
++/* Real-swap budget fixtures still need deterministic R4 admission. */
++static void mc16_test_budget_policy_setup(struct kunit *test)
++{
++	kunit_activate_static_stub(test, mc4_can_run, mc16_test_wbb_policy_allow);
++	kunit_activate_static_stub(test, mc4_take_page, mc16_test_wbb_policy_allow);
++	kunit_activate_static_stub(test, mc4_scan_limit,
++				   mc16_test_wbb_policy_scans);
++	kunit_activate_static_stub(test, mc4_consume_scans,
++				   mc16_test_wbb_policy_consume_scans);
++	kunit_activate_static_stub(test, mc4_note_io_error,
++				   mc16_test_wbb_policy_note_error);
++}
++
++static void mc16_test_budget_age(struct mc16_flt *p)
++{
++	pte_t pte;
++	struct memcomp_ref ref;
++	struct mc16_view view;
++	u32 token;
++
++	pte = mc16_flt_read(p, p->addr);
++	if (!is_swap_pte(pte) || !is_memcomp_entry(pte_to_swp_entry(pte)))
++		return;
++	token = swp_offset(pte_to_swp_entry(pte));
++	if (!mc16_get(token, &ref))
++		return;
++	mutex_lock(memcomp_lock_of(token));
++	if (mc16_view_locked(&ref, &view) && mc16_flags_valid(*view.flags))
++		*view.flags = mc16_cold_touch_at(*view.flags,
++			ktime_get_boottime_seconds() - 112);
++	mutex_unlock(memcomp_lock_of(token));
++	mc16_ref_put(&ref);
++}
+ 
+ static void mc16_bw_cleanup(void *data)
+ {
+@@ -66,6 +100,7 @@
+ 	f->bm = mc16_bm_begin(test, nr, false);
+ 	if (!f->bm)
+ 		return NULL;
++	mc16_test_budget_policy_setup(test);
+ 	if (kunit_add_action_or_reset(test, mc16_bw_cleanup, f))
+ 		return NULL;
+ 	f->real = true;
+@@ -84,6 +119,7 @@
+ 
+ 	if (!fifo)
+ 		return -EINVAL;
++	mc16_test_budget_age(p);
+ 	noreclaim = memalloc_noreclaim_save();
+ 	mutex_lock(&memcomp_writeback_lock);
+ 	scanned = mc16_writeback_drain_queue(folio_nid(p->folio), fifo, 1,
+@@ -166,7 +202,7 @@
+ 		break;
+ 	case MC16_BW_REFAULT:
+ 		fault = mc16_bm_fault(&bm->page[0], &unlocked);
+-		ret = fault == VM_FAULT_NOPAGE ? 0 : -EIO;
++		ret = (fault & ~VM_FAULT_MAJOR) == VM_FAULT_NOPAGE ? 0 : -EIO;
+ 		break;
+ 	case MC16_BW_FORK:
+ 		ret = mc16_bm_pte(bm, bm->seed->addr + PAGE_SIZE, true);
+@@ -251,7 +287,8 @@
+ 		return;
+ 	}
+ 	for (i = 0; i < MC16_TEST_WORKERS; i++) {
+-		KUNIT_EXPECT_EQ(test, (__force unsigned int)bm->worker[i].ret,
++		KUNIT_EXPECT_EQ(test,
++				(__force unsigned int)(bm->worker[i].ret & ~VM_FAULT_MAJOR),
+ 				(__force unsigned int)VM_FAULT_NOPAGE);
+ 		KUNIT_EXPECT_TRUE(test, bm->worker[i].unlocked);
+ 		mc16_bm_expect_bytes(test, bm, i, false);
+diff --git a/mm/memcomp/tests/cache_reserve_test.h b/mm/memcomp/tests/cache_reserve_test.h
+--- a/mm/memcomp/tests/cache_reserve_test.h
++++ b/mm/memcomp/tests/cache_reserve_test.h
+@@ -150,7 +150,7 @@
+ 		KUNIT_EXPECT_EQ(test, f->initial[i].word, saved[i].word);
+ 		KUNIT_EXPECT_EQ(test, f->initial[i].bytes, saved[i].bytes);
+ 		KUNIT_EXPECT_EQ(test, refcount_read(&ref->slot->refs), 0);
+-		KUNIT_EXPECT_EQ(test, ref->slot->flags,
++		KUNIT_EXPECT_EQ(test, (u16)(ref->slot->flags & ~MC16_COLD_MASK),
+ 				(u16)(state | (2 << MC16_ORDER_SHIFT)));
+ 		KUNIT_EXPECT_TRUE(test, mc16_payload_length_decode(state,
+ 								   ref->slot->length, &bytes));
+diff --git a/mm/memcomp/tests/carry_v4_test.h b/mm/memcomp/tests/carry_v4_test.h
+new file mode 100644
+--- /dev/null
++++ b/mm/memcomp/tests/carry_v4_test.h
+@@ -0,0 +1,38 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MM_MEMCOMP_TESTS_CARRY_V4_TEST_H
++#define _MM_MEMCOMP_TESTS_CARRY_V4_TEST_H
++
++static void memcomp_test_carry_v4_settle(struct kunit *test)
++{
++	struct mc4_carry carry = { .entries = 7, .generation = 12 };
++	struct mc4_carry snapshot = carry;
++
++	/* Protected or deferred candidates satisfy none of the pending demand. */
++	mc4_carry_settle(&carry, snapshot, 0, false);
++	KUNIT_EXPECT_EQ(test, carry.entries, 7UL);
++
++	/* A reopened scope owns the carry while it is active. */
++	mc4_carry_settle(&carry, snapshot, 7, true);
++	KUNIT_EXPECT_EQ(test, carry.entries, 7UL);
++
++	/* A same-value publication still supersedes the old snapshot. */
++	carry.generation++;
++	mc4_carry_settle(&carry, snapshot, 7, false);
++	KUNIT_EXPECT_EQ(test, carry.entries, 7UL);
++
++	/* A memory-only pass cannot settle another scope's carry. */
++	snapshot = (struct mc4_carry) { .generation = carry.generation };
++	mc4_carry_settle(&carry, snapshot, 7, false);
++	KUNIT_EXPECT_EQ(test, carry.entries, 7UL);
++
++	snapshot = carry;
++	mc4_carry_settle(&carry, snapshot, 2, false);
++	KUNIT_EXPECT_EQ(test, carry.entries, 5UL);
++	KUNIT_EXPECT_EQ(test, carry.generation, snapshot.generation);
++
++	snapshot = carry;
++	mc4_carry_settle(&carry, snapshot, 9, false);
++	KUNIT_EXPECT_EQ(test, carry.entries, 0UL);
++}
++
++#endif /* _MM_MEMCOMP_TESTS_CARRY_V4_TEST_H */
+diff --git a/mm/memcomp/tests/cold_test.h b/mm/memcomp/tests/cold_test.h
+new file mode 100644
+--- /dev/null
++++ b/mm/memcomp/tests/cold_test.h
+@@ -0,0 +1,76 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MM_MEMCOMP_TESTS_COLD_TEST_H
++#define _MM_MEMCOMP_TESTS_COLD_TEST_H
++
++#include <kunit/test.h>
++#include <linux/array_size.h>
++
++#include "../format.h"
++
++static void memcomp_test_cold_age_boundary(struct kunit *test)
++{
++	static const u32 minimums[] = { 8, 16, 32, 64, 96 };
++	u16 flags = mc16_cold_touch_at(MC16_STORED, 7);
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(minimums); i++) {
++		u32 minimum = minimums[i];
++
++		KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, minimum, 7));
++		KUNIT_EXPECT_FALSE(test,
++				   mc16_cold_enough_at(flags, minimum, minimum));
++		KUNIT_EXPECT_FALSE(test,
++				   mc16_cold_enough_at(flags, minimum, minimum + 7));
++		KUNIT_EXPECT_TRUE(test,
++				  mc16_cold_enough_at(flags, minimum, minimum + 8));
++	}
++}
++
++static void memcomp_test_cold_reference_reset(struct kunit *test)
++{
++	u16 flags = mc16_cold_touch_at(MC16_STORED | MC16_F_OWNER, 8);
++
++	KUNIT_ASSERT_TRUE(test, mc16_cold_enough_at(flags, 16, 41));
++	flags = mc16_cold_touch_at(flags | MC16_F_REFERENCED, 41);
++	KUNIT_EXPECT_TRUE(test, flags & MC16_F_REFERENCED);
++	KUNIT_EXPECT_TRUE(test, flags & MC16_F_OWNER);
++	KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, 16, 41));
++
++	/* Spending the separate FIFO second chance keeps the last-touch age. */
++	flags &= ~MC16_F_REFERENCED;
++	KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, 16, 63));
++	KUNIT_EXPECT_TRUE(test, mc16_cold_enough_at(flags, 16, 64));
++}
++
++static void memcomp_test_cold_wrap(struct kunit *test)
++{
++	u16 flags = mc16_cold_touch_at(MC16_STORED, 127);
++
++	KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, 8, 128));
++	KUNIT_EXPECT_TRUE(test, mc16_cold_enough_at(flags, 8, 136));
++	KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, 8, 255));
++	KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, 8, 256));
++	KUNIT_EXPECT_TRUE(test, mc16_cold_enough_at(flags, 8, 264));
++	KUNIT_EXPECT_FALSE(test, mc16_cold_enough_at(flags, U32_MAX, 264));
++}
++
++static void memcomp_test_cold_flags_layout(struct kunit *test)
++{
++	u16 base = MC16_STORED | (MC16_MAX_ORDER << MC16_ORDER_SHIFT) |
++		   MC16_F_OWNER | MC16_F_REFERENCED | MC16_F_INCOMPRESSIBLE;
++	u16 flags;
++	unsigned int i;
++
++	KUNIT_EXPECT_EQ(test, sizeof(struct mc16_slot), (size_t)16);
++	KUNIT_EXPECT_EQ(test, sizeof(struct mc16_member), (size_t)24);
++	for (i = 0; i < 16; i++) {
++		flags = mc16_cold_touch_at(base | MC16_COLD_MASK, 128 + 8 * i);
++		KUNIT_EXPECT_EQ(test, flags, (u16)(base | (i << 11)));
++		KUNIT_EXPECT_TRUE(test, mc16_flags_valid(flags));
++		KUNIT_EXPECT_FALSE(test, mc16_flags_valid(flags | BIT(15)));
++	}
++	flags = mc16_cold_touch_at(base | BIT(15), 16);
++	KUNIT_EXPECT_FALSE(test, mc16_flags_valid(flags));
++}
++
++#endif /* _MM_MEMCOMP_TESTS_COLD_TEST_H */
+diff --git a/mm/memcomp/tests/drain_test.h b/mm/memcomp/tests/drain_test.h
+--- a/mm/memcomp/tests/drain_test.h
++++ b/mm/memcomp/tests/drain_test.h
+@@ -173,8 +173,17 @@
+ 	d->scanned = 0;
+ 	d->attempted = false;
+ 	d->write_ret = d->initial_error;
+-	for (i = 0; i < 2; i++)
++	for (i = 0; i < 2; i++) {
++		/* Artificially old model payloads; real clock eligibility is
++		 * covered by the cold suite. Keep reference-bit tests intact.
++		 */
++		mutex_lock(memcomp_lock_of(f->token[i]));
++		if (mc16_view_locked(&f->survivor[i], &view))
++			*view.flags = mc16_cold_touch_at(*view.flags,
++				ktime_get_boottime_seconds() - 112);
++		mutex_unlock(memcomp_lock_of(f->token[i]));
+ 		d->refs_before[i] = refcount_read(&f->survivor[i].slot->refs);
++	}
+ 	if (!ret && d->prestage) {
+ 		mutex_lock(memcomp_lock_of(f->token[0]));
+ 		ret = mc16_writeback_stage_locked(&f->survivor[0], &f->staged[0]);
+diff --git a/mm/memcomp/tests/format_test.h b/mm/memcomp/tests/format_test.h
+--- a/mm/memcomp/tests/format_test.h
++++ b/mm/memcomp/tests/format_test.h
+@@ -29,7 +29,8 @@
+ 	KUNIT_EXPECT_EQ(test, (u64)MC16_STATE_MASK, 0x7ULL);
+ 	KUNIT_EXPECT_EQ(test, (u64)MC16_ORDER_MASK, 0x1c0ULL);
+ 	KUNIT_EXPECT_EQ(test, MC16_ORDER_SHIFT, 6);
+-	KUNIT_EXPECT_EQ(test, (u64)MC16_RESERVED_MASK, 0xf800ULL);
++	KUNIT_EXPECT_EQ(test, (u64)MC16_COLD_MASK, 0x7800ULL);
++	KUNIT_EXPECT_EQ(test, (u64)MC16_RESERVED_MASK, 0x8000ULL);
+ }
+ 
+ static void memcomp_test_format_states_orders(struct kunit *test)
+@@ -41,6 +42,7 @@
+ 		MC16_F_REFRESH_PENDING,
+ 		MC16_F_REFERENCED,
+ 		MC16_F_INCOMPRESSIBLE,
++		MC16_COLD_MASK,
+ 		MC16_MODIFIER_MASK,
+ 	};
+ 	static const enum mc16_state states[] = {
+@@ -86,7 +88,6 @@
+ 		{ MC16_PENDING, U64_MAX, 0 },
+ 		{ MC16_PENDING, 0, MC16_STATE_MASK },
+ 		{ MC16_PENDING, 0, MC16_ORDER_MASK },
+-		{ MC16_PENDING, 0, BIT_ULL(11) },
+ 		{ MC16_PENDING, 0, BIT_ULL(15) },
+ 		{ MC16_PENDING, 0, BIT_ULL(16) },
+ 		{ MC16_PENDING, 0, BIT_ULL(63) },
+@@ -100,7 +101,7 @@
+ 							   bad[i].modifiers, &flags));
+ 		KUNIT_EXPECT_EQ(test, flags, (u16)0x5a5a);
+ 	}
+-	for (i = 11; i < 64; i++)
++	for (i = 15; i < 64; i++)
+ 		KUNIT_EXPECT_FALSE(test, mc16_flags_valid(BIT_ULL(i)));
+ 	for (i = 5; i <= 7; i++)
+ 		KUNIT_EXPECT_FALSE(test, mc16_flags_valid((u64)i << MC16_ORDER_SHIFT));
+diff --git a/mm/memcomp/tests/policy_v4_test.h b/mm/memcomp/tests/policy_v4_test.h
+new file mode 100644
+--- /dev/null
++++ b/mm/memcomp/tests/policy_v4_test.h
+@@ -0,0 +1,182 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _MM_MEMCOMP_POLICY_V4_TEST_H
++#define _MM_MEMCOMP_POLICY_V4_TEST_H
++
++#define MC4_TEST_POLICY "4 1 667 600 250 200 150 1 512 850 900 950 800 600 2 2\n"
++
++static void mc4_test_policy_parser(struct kunit *test)
++{
++	static const char * const invalid[] = {
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 600 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 600 2 2 0",
++		"4 2 667 600 250 200 150 1 512 850 900 950 800 600 2 2",
++		"3 1 667 600 250 200 150 1 512 850 900 950 800 600 2 2",
++		"4 1 667 667 250 200 150 1 512 850 900 950 800 600 2 2",
++		"4 1 667 600 250 250 150 1 512 850 900 950 800 600 2 2",
++		"4 1 667 600 250 200 150 1048577 512 850 900 950 800 600 2 2",
++		"4 1 667 600 250 200 150 1 513 850 900 950 800 600 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 0 600 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 850 600 2 2",
++		"4 1 667 600 250 200 150 1 512 850 850 950 800 600 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 1000 800 600 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 99 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 1001 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 600 4 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 600 2 0",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 600 2 02",
++		"4  1 667 600 250 200 150 1 512 850 900 950 800 600 2 2",
++		"4\t1 667 600 250 200 150 1 512 850 900 950 800 600 2 2",
++		"4 1 667 600 250 200 150 4294967297 512 850 900 950 800 600 2 2",
++		"4 1 667 600 250 200 150 1 512 850 900 950 800 600 2 +2",
++	};
++	static const char nul[] = MC4_TEST_POLICY "\0";
++	u32 legacy[] = { 680, 610, 260, 210, 160, 11, 0, 128 };
++	struct mc3_policy p = {}, initial;
++	unsigned int i;
++
++	KUNIT_ASSERT_EQ(test,
++		mc4_parse_policy(MC4_TEST_POLICY, strlen(MC4_TEST_POLICY), &p), 0);
++	KUNIT_EXPECT_EQ(test, p.enabled, 1U);
++	KUNIT_EXPECT_EQ(test, p.mem_stop, 800U);
++	KUNIT_EXPECT_EQ(test, p.cold_profile, 2U);
++	KUNIT_EXPECT_EQ(test, p.strength, 2U);
++	initial = p;
++	for (i = 0; i < ARRAY_SIZE(invalid); i++) {
++		KUNIT_EXPECT_EQ_MSG(test,
++			mc4_parse_policy(invalid[i], strlen(invalid[i]), &p), -EINVAL,
++			"accepted malformed policy %u", i);
++		KUNIT_EXPECT_MEMEQ(test, &p, &initial, sizeof(p));
++	}
++	KUNIT_EXPECT_EQ(test, mc4_parse_policy(nul, sizeof(nul) - 1, &p), -EINVAL);
++	KUNIT_EXPECT_MEMEQ(test, &p, &initial, sizeof(p));
++
++	mc3_apply_legacy(&p, legacy);
++	KUNIT_EXPECT_EQ(test, p.enabled, 0U);
++	KUNIT_EXPECT_EQ(test, p.strength, 2U);
++	KUNIT_EXPECT_EQ(test, p.start, 680U);
++	KUNIT_EXPECT_EQ(test, p.quota_mib, 11U);
++	KUNIT_EXPECT_EQ(test, p.batch, 128U);
++	legacy[6] = 3;
++	mc3_apply_legacy(&p, legacy);
++	KUNIT_EXPECT_EQ(test, p.enabled, 1U);
++	KUNIT_EXPECT_EQ(test, p.strength, 3U);
++	KUNIT_EXPECT_EQ(test, p.mem_start, initial.mem_start);
++	KUNIT_EXPECT_EQ(test, p.mem_mid, initial.mem_mid);
++	KUNIT_EXPECT_EQ(test, p.mem_critical, initial.mem_critical);
++	KUNIT_EXPECT_EQ(test, p.mem_stop, initial.mem_stop);
++	KUNIT_EXPECT_EQ(test, p.cpu_busy, initial.cpu_busy);
++	KUNIT_EXPECT_EQ(test, p.cold_profile, initial.cold_profile);
++}
++
++static void mc4_test_pressure(struct kunit *test, const struct mc3_policy *p)
++{
++	struct mc4_governor g = {};
++	struct mc4_cpu_time before = { .busy = 100, .idle = 200, .iowait = 30 };
++	struct mc4_cpu_time after = { .busy = 400, .idle = 800, .iowait = 130 };
++	struct mc4_cpu_time delta = {};
++	int i;
++
++	KUNIT_EXPECT_TRUE(test, mc4_accumulate_cpu(&delta, &before, &after));
++	KUNIT_EXPECT_EQ(test, delta.busy, 300ULL);
++	KUNIT_EXPECT_EQ(test, delta.idle, 600ULL);
++	KUNIT_EXPECT_EQ(test, delta.iowait, 100ULL);
++	after.iowait = 29;
++	KUNIT_EXPECT_FALSE(test, mc4_accumulate_cpu(&delta, &before, &after));
++	after.iowait = 30;
++	after.nohz_idle = true;
++	KUNIT_EXPECT_FALSE(test, mc4_accumulate_cpu(&delta, &before, &after));
++
++	mc4_observe(&g, p, 855, 599, 99, 0);
++	mc4_observe(&g, p, 905, 599, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 0);
++	mc4_clear_sample(&g);
++	mc4_observe(&g, p, 905, 599, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 0);
++	mc4_observe(&g, p, 855, 599, 99, 0);
++	mc4_observe(&g, p, 905, 599, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 1);
++	mc4_observe(&g, p, 905, 599, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 1);
++	mc4_observe(&g, p, 950, 600, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 2);
++	KUNIT_EXPECT_TRUE(test, g.cpu_busy);
++	mc4_observe(&g, p, 950, 500, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 3);
++	KUNIT_EXPECT_TRUE(test, g.cpu_busy);
++	mc4_observe(&g, p, 920, 500, 99, 0);
++	KUNIT_EXPECT_FALSE(test, g.cpu_busy);
++	for (i = 0; i < 3; i++) {
++		mc4_observe(&g, p, 920, 500, 99, 0);
++		KUNIT_EXPECT_EQ(test, g.tier, 3);
++	}
++	for (i = 0; i < 2; i++) {
++		mc4_observe(&g, p, 919, 500, 99, 0);
++		KUNIT_EXPECT_EQ(test, g.tier, 3);
++	}
++	mc4_observe(&g, p, 919, 500, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 2);
++	mc4_observe(&g, p, 800, 500, 99, 0);
++	KUNIT_EXPECT_EQ(test, g.tier, 0);
++}
++
++static void mc4_test_window(struct kunit *test, struct mc3_policy p)
++{
++	static const u32 caps[] = { SZ_128K, SZ_512K, SZ_2M };
++	static const u32 ages[3][3] = { { 96, 64, 32 }, { 64, 32, 16 }, { 32, 16, 8 } };
++	struct mc4_governor g = { .sample_ns = 10 };
++	u64 now = g.sample_ns, charged = 0;
++	unsigned int i, tier;
++
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_NO_SAMPLE);
++	for (i = 0; i < ARRAY_SIZE(caps); i++) {
++		p.strength = i + 1;
++		p.cold_profile = i + 1;
++		KUNIT_EXPECT_EQ(test, mc4_remaining(&g, &p), caps[i]);
++		KUNIT_EXPECT_EQ(test, mc4_profile_seconds(&p, 0), ages[i][0]);
++		for (tier = 1; tier <= 3; tier++)
++			KUNIT_EXPECT_EQ(test, mc4_profile_seconds(&p, tier), ages[i][tier - 1]);
++	}
++	p.strength = 1;
++	mc4_observe(&g, &p, 950, 600, 0, 0);
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_CPU_BUSY);
++	mc4_observe(&g, &p, 950, 600, 100, 0);
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_IO_BUSY);
++	mc4_observe(&g, &p, 950, 600, 99, SZ_1M / PAGE_SIZE);
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_IO_BUSY);
++	mc4_observe(&g, &p, 950, 600, 99, SZ_1M / PAGE_SIZE - 1);
++	KUNIT_EXPECT_EQ(test, mc4_remaining(&g, &p), (u32)SZ_32K);
++	KUNIT_EXPECT_EQ(test, mc4_scan_remaining(&g, &p), 64U);
++	g.scanned = 64;
++	KUNIT_EXPECT_EQ(test, mc4_scan_remaining(&g, &p), 0U);
++	for (i = 0; i < SZ_32K / PAGE_SIZE; i++) {
++		KUNIT_ASSERT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_READY);
++		mc4_charge_page(&g, &charged);
++	}
++	KUNIT_EXPECT_EQ(test, charged, (u64)(SZ_32K / PAGE_SIZE * PAGE_SIZE));
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_WINDOW_LIMIT);
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 1), MC4_NO_SAMPLE);
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now + MC4_PERIOD_NS, 0),
++			MC4_NO_SAMPLE);
++	mc4_observe(&g, &p, 950, 600, 99, 0);
++	KUNIT_EXPECT_EQ(test, mc4_scan_remaining(&g, &p), 64U);
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, SZ_1M, now, 0), MC4_DAY_LIMIT);
++	g.retry_until = now + 1;
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_IO_BACKOFF);
++	p.enabled = 0;
++	KUNIT_EXPECT_EQ(test, mc4_reason(&g, &p, charged, now, 0), MC4_DISABLED);
++}
++
++/* Exercise the production helpers without changing the live governor. */
++static void mc4_policy_test(struct kunit *test)
++{
++	struct mc3_policy p = {};
++
++	mc4_test_policy_parser(test);
++	KUNIT_ASSERT_EQ(test,
++		mc4_parse_policy(MC4_TEST_POLICY, strlen(MC4_TEST_POLICY), &p), 0);
++	mc4_test_pressure(test, &p);
++	mc4_test_window(test, p);
++}
++
++#undef MC4_TEST_POLICY
++#endif /* _MM_MEMCOMP_POLICY_V4_TEST_H */
+diff --git a/mm/memcomp/tests/public_driver_test.h b/mm/memcomp/tests/public_driver_test.h
+--- a/mm/memcomp/tests/public_driver_test.h
++++ b/mm/memcomp/tests/public_driver_test.h
+@@ -59,7 +59,7 @@
+ 			*view.flags = *saved;
+ 		} else {
+ 			*saved = *view.flags;
+-			*view.flags |= BIT(11); /* Reserved bit: effective flags invalid. */
++			*view.flags |= MC16_RESERVED_MASK;
+ 		}
+ 	}
+ 	mutex_unlock(memcomp_lock_of(observer->token));
+@@ -268,7 +268,7 @@
+ 		mutex_lock(memcomp_lock_of(f->token));
+ 		if (mc16_view_locked(&f->guard, &view)) {
+ 			saved = *view.flags;
+-			*view.flags |= BIT(11);
++			*view.flags |= MC16_RESERVED_MASK;
+ 			injected = true;
+ 		}
+ 		mutex_unlock(memcomp_lock_of(f->token));
+diff --git a/mm/memcomp/tests/shared_test.h b/mm/memcomp/tests/shared_test.h
+--- a/mm/memcomp/tests/shared_test.h
++++ b/mm/memcomp/tests/shared_test.h
+@@ -689,6 +689,20 @@
+ 	}
+ }
+ 
++static struct mc3_policy memcomp_test_handoff_policy(void)
++{
++	struct mc3_policy p = mc3_config;
++
++	p.enabled = 1;
++	p.mode = p.strength = 2;
++	return p;
++}
++
++static bool memcomp_test_handoff_admit(bool consume)
++{
++	return true;
++}
++
+ static void memcomp_test_writeback_drain_handoff(struct kunit *test)
+ {
+ 	unsigned int drain;
+@@ -698,6 +712,11 @@
+ 		kunit_skip(test, "memcomp initialization failed");
+ 		return;
+ 	}
++	/* This test drives one synthetic scope; it must not enable the live
++	 * governor or consume a user's day quota.
++	 */
++	kunit_activate_static_stub(test, mc3_snapshot, memcomp_test_handoff_policy);
++	kunit_activate_static_stub(test, mc3_admit, memcomp_test_handoff_admit);
+ 
+ 	/* Wind the loop up as a sustained pressure period would. */
+ 	drain = 0;
+@@ -762,7 +781,7 @@
+ 		 * and the case is green whether or not the handoff exists.
+ 		 */
+ 		total_swap_pages = 1024;
+-		WRITE_ONCE(memcomp_writeback_carry[0], 0);
++		memcomp_writeback_carry[0] = (struct mc4_carry) { };
+ 		memcomp_writeback_drain[0] = MEMCOMP_WRITEBACK_DRAIN_MAX;
+ 
+ 		/*
+@@ -800,7 +819,7 @@
+ 		 * The quota is what the share asks of the cold payloads, and
+ 		 * it is settled once - a second period must not add to it.
+ 		 */
+-		KUNIT_EXPECT_EQ(test, READ_ONCE(memcomp_writeback_carry[0]),
++		KUNIT_EXPECT_EQ(test, READ_ONCE(memcomp_writeback_carry[0].entries),
+ 				expected);
+ 		if (expected) {
+ 			/* And one pass of it stays inside the slice bound. */
+@@ -815,7 +834,7 @@
+ 		 * however large a share the loop still holds.
+ 		 */
+ 		atomic_long_set(&lru->nr_entries, stop);
+-		WRITE_ONCE(memcomp_writeback_carry[0], 77);
++		memcomp_writeback_carry[0].entries = 77;
+ 		memcomp_reclaim_writeback_begin(0, 0);
+ 		KUNIT_EXPECT_EQ(test,
+ 				atomic_read(&memcomp_writeback_gate_open), 0);
+@@ -825,10 +844,10 @@
+ 				0U);
+ 		memcomp_writeback_drain[0] = MEMCOMP_WRITEBACK_DRAIN_MAX;
+ 		memcomp_reclaim_writeback_end(0);
+-		KUNIT_EXPECT_EQ(test, READ_ONCE(memcomp_writeback_carry[0]),
++		KUNIT_EXPECT_EQ(test, READ_ONCE(memcomp_writeback_carry[0].entries),
+ 				0UL);
+ 
+-		WRITE_ONCE(memcomp_writeback_carry[0], 0);
++		memcomp_writeback_carry[0] = (struct mc4_carry) { };
+ 		atomic_long_set(&lru->nr_entries, saved_entries);
+ 		/* Leave the latch as the real pool has it. */
+ 		memcomp_writeback_gate_excess(0, memcomp_pool_total_size());
+@@ -3235,7 +3254,14 @@
+ 				     struct kobj_attribute, attr);
+ 		ssize_t len;
+ 
+-		KUNIT_ASSERT_NOT_NULL(test, attr->show);
++		/* wb_restore is intentionally write-only. Validate its direction
++		 * without inventing a show callback or attempting a restore here.
++		 */
++		if (!attr->show) {
++			KUNIT_EXPECT_EQ(test, attr->attr.mode & 0444, 0);
++			KUNIT_EXPECT_NOT_NULL(test, attr->store);
++			continue;
++		}
+ 		memset(buf, 0xff, PAGE_SIZE);
+ 		len = attr->show(NULL, attr, buf);
+ 
+diff --git a/mm/memcomp/tests/suite.h b/mm/memcomp/tests/suite.h
+--- a/mm/memcomp/tests/suite.h
++++ b/mm/memcomp/tests/suite.h
+@@ -21,6 +21,9 @@
+ #include "async_test.h"
+ 
+ #include "format_test.h"
++#include "cold_test.h"
++#include "policy_v4_test.h"
++#include "carry_v4_test.h"
+ #include "core_test.h"
+ #include "storage_test.h"
+ #include "workingset_storage_test.h"
+@@ -672,6 +675,14 @@
+ #endif
+ 	KUNIT_CASE(memcomp_test_store_cache_rejects_mapped),
+ #ifdef CONFIG_SWAP
++	KUNIT_CASE(mc4_policy_test),
++	KUNIT_CASE(memcomp_test_carry_v4_settle),
++	KUNIT_CASE(memcomp_test_cold_age_boundary),
++	KUNIT_CASE(memcomp_test_cold_reference_reset),
++	KUNIT_CASE(memcomp_test_cold_wrap),
++	KUNIT_CASE(memcomp_test_cold_flags_layout),
++#endif
++#ifdef CONFIG_SWAP
+ 	KUNIT_CASE(memcomp_test_writeback_pack_fits),
+ 	KUNIT_CASE(memcomp_test_writeback_decode_slot),
+ 	KUNIT_CASE(memcomp_test_writeback_defrag_wanted),
+diff --git a/mm/memcomp/tests/writeback_batch_test.h b/mm/memcomp/tests/writeback_batch_test.h
+--- a/mm/memcomp/tests/writeback_batch_test.h
++++ b/mm/memcomp/tests/writeback_batch_test.h
+@@ -287,6 +287,27 @@
+ 	return memcomp_slot_dup(swap);
+ }
+ 
++/* These fixtures model backing I/O. Admission is tested independently by
++ * the R4 suite and with real swap in QEMU, not by these two-object models.
++ */
++static bool mc16_test_wbb_policy_allow(void)
++{
++	return true;
++}
++
++static unsigned long mc16_test_wbb_policy_scans(void)
++{
++	return MEMCOMP_WRITEBACK_DRAIN_SLICE_MAX;
++}
++
++static void mc16_test_wbb_policy_consume_scans(unsigned int nr)
++{
++}
++
++static void mc16_test_wbb_policy_note_error(void)
++{
++}
++
+ static struct mc16_test_wbb *mc16_test_wbb_begin(struct kunit *test, bool raw)
+ {
+ 	struct mc16_test_wbb *f;
+@@ -316,6 +337,13 @@
+ 				   mc16_test_wbb_submit);
+ 	kunit_activate_static_stub(test, mc16_writeback_backing_dup,
+ 				   mc16_test_wbb_dup);
++	kunit_activate_static_stub(test, mc4_can_run, mc16_test_wbb_policy_allow);
++	kunit_activate_static_stub(test, mc4_take_page, mc16_test_wbb_policy_allow);
++	kunit_activate_static_stub(test, mc4_scan_limit, mc16_test_wbb_policy_scans);
++	kunit_activate_static_stub(test, mc4_consume_scans,
++				   mc16_test_wbb_policy_consume_scans);
++	kunit_activate_static_stub(test, mc4_note_io_error,
++				   mc16_test_wbb_policy_note_error);
+ 	return f;
+ }
+ 
+diff --git a/mm/memcomp/writeback_batch.h b/mm/memcomp/writeback_batch.h
+--- a/mm/memcomp/writeback_batch.h
++++ b/mm/memcomp/writeback_batch.h
+@@ -259,8 +259,11 @@
+ 	if (!ret && packed)
+ 		memset(dst + off, 0, PAGE_SIZE - off);
+ 	kunmap_local(dst);
+-	if (!ret && !mc3_admit(true))
+-		ret = -ENOSPC;
++	if (!ret &&
++	    ((mc4_pass_deadline_ns && ktime_get_ns() >= mc4_pass_deadline_ns) ||
++	     mc4_node_under_min(mc16_writeback_members[first].ref.cluster->key->nid) ||
++	     !mc4_take_page()))
++		ret = -EAGAIN;
+ 	if (ret) {
+ 		memcomp_drop_swapcache_folio(folio, false);
+ 		memcomp_slot_put(swap);
+@@ -367,6 +370,7 @@
+ 			memcomp_drop_swapcache_folio(folio, true);
+ 			memcomp_debug_inc(&memcomp_writeback_write_error);
+ 			atomic64_inc(&mc3_write_errors);
++			mc4_note_io_error();
+ 			for (j = s->first; j < s->first + s->nr; j++)
+ 				mc16_writeback_stage_abort(&mc16_writeback_members[j]);
+ 			memcomp_slot_put(s->swap);
+diff --git a/mm/page_io.c b/mm/page_io.c
+--- a/mm/page_io.c
++++ b/mm/page_io.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include <linux/mm.h>
++#include <linux/memcomp.h>
+ #include <linux/kernel_stat.h>
+ #include <linux/gfp.h>
+ #include <linux/pagemap.h>
+@@ -458,6 +459,14 @@
+ 	unsigned long sis_flags = 0;
+ 
+ 	VM_BUG_ON_FOLIO(!folio_test_swapcache(folio), folio);
++#ifdef CONFIG_MEMCOMP
++	/* The locked swapcache folio pins both the slot and its transport bit.
++	 * Count submissions, not flash writes; never gate ordinary reclaim here.
++	 */
++	memcomp_account_swap_write(swap_memcomp_transport_test(sis,
++							 swp_offset(folio->swap)),
++				   folio_nr_pages(folio));
++#endif
+ 	/*
+ 	 * ->flags can be updated non-atomicially (scan_swap_map_slots),
+ 	 * but that will never affect SWP_FS_OPS, so the data_race

@@ -1,0 +1,91 @@
+diff --git a/mm/memcomp/fault.h b/mm/memcomp/fault.h
+--- a/mm/memcomp/fault.h
++++ b/mm/memcomp/fault.h
+@@ -309,6 +309,12 @@
+ 			mc16_ref_put(&refs[i]);
+ 	}
+ 	if (folio) {
++		/*
++		 * workingset_refault() can activate the private destination
++		 * before I/O or PTE validation fails. It never joined the LRU,
++		 * so page_cache_release() won't clear PG_active on the last put.
++		 */
++		folio_clear_active(folio);
+ 		if (folio_test_locked(folio))
+ 			folio_unlock(folio);
+ 		folio_put(folio);
+diff --git a/mm/memcomp/tests/workingset_load_test.h b/mm/memcomp/tests/workingset_load_test.h
+--- a/mm/memcomp/tests/workingset_load_test.h
++++ b/mm/memcomp/tests/workingset_load_test.h
+@@ -34,6 +34,7 @@
+ 	unsigned int nr;
+ 	unsigned int reads;
+ 	int read_error;
++	bool pin_active;
+ 	bool observe_scope;
+ 	unsigned int scope_reads;
+ };
+@@ -240,6 +241,18 @@
+ 	int ret;
+ 
+ 	f->reads++;
++	if (f->pin_active) {
++		struct folio *folio = page_folio(kmap_to_page(dst));
++
++		/*
++		 * Model a recent classic-LRU refault even on MGLRU guests.
++		 * Keep the failed destination alive for inspection and cleanup.
++		 */
++		f->pin_active = false;
++		folio_get(folio);
++		f->dst[0] = folio;
++		folio_set_active(folio);
++	}
+ #ifdef MC16_WORKINGSET_SCOPE_TEST_ENABLED
+ 	if (f->observe_scope) {
+ 		struct folio *folio = page_folio(kmap_to_page(dst));
+@@ -476,6 +489,18 @@
+ }
+ #endif /* CONFIG_TRANSPARENT_HUGEPAGE */
+ 
++static void mc16_wl_check_discard(struct mc16_wl *f, bool uptodate)
++{
++	struct folio *folio = f->dst[0];
++
++	KUNIT_ASSERT_NOT_NULL(f->test, folio);
++	KUNIT_EXPECT_EQ(f->test, folio_ref_count(folio), 1);
++	KUNIT_EXPECT_FALSE(f->test, folio_test_locked(folio));
++	KUNIT_EXPECT_FALSE(f->test, folio_test_lru(folio));
++	KUNIT_EXPECT_FALSE(f->test, folio_test_active(folio));
++	KUNIT_EXPECT_EQ(f->test, folio_test_uptodate(folio), uptodate);
++}
++
+ static void memcomp_test_workingset_load_read_error(struct kunit *test)
+ {
+ 	struct mc16_wl *f = mc16_wl_begin(test, 1, false);
+@@ -488,8 +513,10 @@
+ 	KUNIT_ASSERT_TRUE(test, xa_is_value((void *)shadow));
+ 	mc16_wl_set_shadow(&f->refs[0], shadow);
+ 	mc16_wl_observe(f, -EIO, false);
++	f->pin_active = true;
+ 	before = mc16_wl_refaults();
+ 	ret = mc16_wl_fault(f->fault, 0);
++	mc16_wl_check_discard(f, false);
+ 	KUNIT_EXPECT_EQ(test, (__force unsigned int)ret,
+ 			(__force unsigned int)VM_FAULT_SIGBUS);
+ 	KUNIT_EXPECT_EQ(test, f->reads, 1U);
+@@ -517,11 +544,14 @@
+ 	shadow = mc16_wl_shadow(f, true);
+ 	KUNIT_ASSERT_TRUE(test, xa_is_value((void *)shadow));
+ 	mc16_wl_set_shadow(&f->refs[0], shadow);
++	mc16_wl_observe(f, 0, false);
++	f->pin_active = true;
+ 	before = mc16_wl_refaults();
+ 	mc16_ft_probe_start(f->fault);
+ 	mc16_fault_probe.before_install = mc16_ft_race;
+ 	ret = mc16_wl_fault(f->fault, 0);
+ 	WRITE_ONCE(mc16_fault_probe.task, NULL);
++	mc16_wl_check_discard(f, true);
+ 	KUNIT_EXPECT_TRUE(test, f->fault->actor_ran);
+ 	KUNIT_EXPECT_EQ(test, f->fault->actor_error, 0);
+ 	KUNIT_EXPECT_EQ(test, (__force unsigned int)ret,
