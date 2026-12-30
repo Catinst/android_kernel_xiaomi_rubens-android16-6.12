@@ -25,7 +25,7 @@
     <section class="hero">
       <div class="line"><h2>内存压缩</h2><b id="algorithm">—</b></div>
       <div class="line">
-        <div><strong id="ratio">—</strong><p>压缩数据 ÷ 逻辑数据</p></div>
+        <div><strong id="ratio">—</strong><p>逻辑量 ÷ 压缩量</p></div>
         <svg class="layers" viewBox="0 0 140 92" aria-hidden="true">
           <path d="m70 45 60 20-60 20-60-20z"/><path d="m70 31 60 20-60 20-60-20z"/>
           <path d="m70 17 60 20-60 20-60-20z"/><path d="m70 3 60 20-60 20-60-20z"/>
@@ -56,7 +56,7 @@
       <progress id="bar" max="1" value="0" aria-label="交换区占用率"></progress>
       <div class="line"><b id="usage">—</b><span id="auto">—</span></div>
       <div class="grid stats"><div>MGLRU 核心<b id="lru">—</b></div><div>内存压力 · 10 秒<b id="psi">—</b></div></div>
-      <p>仅用于本机专用的 4 GiB 文件。暂停自启不影响当前交换区，下次启动也不会恢复策略。</p>
+      <p>仅用于专用的 4 GiB 交换文件。暂停自启不影响当前交换区，下次启动也不会恢复策略。</p>
       <div class="actions"><button class="primary" id="enable" disabled>启用并自启</button><button id="pause" disabled>暂停自启</button><button id="disable" disabled>停用</button></div>
       <p id="last"></p>
     </section>
@@ -163,7 +163,7 @@
     </section>
     <details><summary>原始诊断数据</summary><pre id="diag"></pre></details>
   </div>
-  <footer>仅适用于本机 rubens · 4 KiB · v4.0</footer>
+  <footer>Aurora Kernel 6.12 R2 · rubens · 4 KiB · memcomp R4</footer>
   <dialog id="dialog">
     <h2>停用独立交换区？</h2><p>仅在零占用且可用内存超过 1 GiB 时执行。保留原文件并暂停自启，内存压缩继续运行。</p>
     <div class="actions"><button id="cancel" autofocus>取消</button><button id="confirm">确认停用</button></div>

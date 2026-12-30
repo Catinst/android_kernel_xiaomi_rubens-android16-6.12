@@ -2,7 +2,7 @@
 set -efu
 export PATH=/system/bin:/system/xbin
 umask 077
-state=/data/adb/memcomp-webui
+state=/data/adb/Aurora_Add_on
 config_v3=$state/policy-v3
 config_v4=$state/policy-v4
 defaults_v4='4 1 667 600 250 200 150 0 512 850 900 950 800 600 2 2'
@@ -147,17 +147,45 @@ detect_abi() {
         abi=2
     fi
 }
-check_file() {
+check_base() {
     [ "$(getprop ro.product.device)" = rubens ] || fail '仅支持 rubens'
     [ "$(getconf PAGESIZE 2>/dev/null || getconf PAGE_SIZE)" = 4096 ] || fail '仅支持 4 KiB 页'
     detect_abi
     [ "$abi" != unknown ] || fail '未检测到完整的 R2 / R3 / R4 memcomp 接口'
     [ -r "$lru" ] || fail 'MGLRU 接口不可用'
+}
+swap_magic_ok() {
+    [ "$(dd if="$file" bs=1 skip=4086 count=10 2>/dev/null)" = SWAPSPACE2 ]
+}
+ensure_swapfile() {
+    swap_dir=/data/unencrypted/mc-ufs-r2
+    [ -d /data/unencrypted ] && [ ! -L /data/unencrypted ] && [ "$(stat -c '%u:%g:%a' /data/unencrypted)" = 0:0:700 ] || fail '交换目录校验失败'
+    if [ ! -e "$swap_dir" ]; then
+        mkdir -p "$swap_dir" || fail '无法创建交换目录'
+        chown 0:0 "$swap_dir" && chmod 700 "$swap_dir" || fail '无法设置交换目录权限'
+    fi
+    [ -d "$swap_dir" ] && [ ! -L "$swap_dir" ] && [ "$(stat -c '%u:%g:%a' "$swap_dir")" = 0:0:700 ] || fail '交换目录校验失败'
+    if [ ! -e "$file" ]; then
+        avail_kb=$(df -k /data | awk 'NR==2 {print $4}')
+        [ -n "$avail_kb" ] && [ "$avail_kb" -gt 6291456 ] || fail 'userdata 剩余空间不足（需保留至少 6 GiB）'
+        tmpfile=$swap_dir/.swapfile.init
+        rm -f "$tmpfile"
+        if command -v chattr >/dev/null 2>&1; then
+            touch "$tmpfile" && chattr +C "$tmpfile" 2>/dev/null || true
+        fi
+        dd if=/dev/zero of="$tmpfile" bs=1048576 count=4096 2>/dev/null || { rm -f "$tmpfile"; fail '无法预分配 4 GiB 交换文件'; }
+        chown 0:0 "$tmpfile" && chmod 600 "$tmpfile" || { rm -f "$tmpfile"; fail '无法设置交换文件权限'; }
+        /system/bin/mkswap "$tmpfile" >/dev/null 2>&1 || { rm -f "$tmpfile"; fail '初始化 swapfile 失败'; }
+        mv -f "$tmpfile" "$file" || { rm -f "$tmpfile"; fail '无法就位交换文件'; }
+    fi
+}
+check_file() {
+    check_base
     for dir in /data/unencrypted /data/unencrypted/mc-ufs-r2; do
         [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%g:%a' "$dir")" = 0:0:700 ] || fail '交换目录校验失败'
     done
     [ -f "$file" ] && [ ! -L "$file" ] || fail '缺少专用文件'
-    [ "$(stat -c '%i:%u:%g:%a:%s:%h' "$file")" = 493069:0:0:600:4294967296:1 ] || fail '文件身份或权限不匹配'
+    [ "$(stat -c '%u:%g:%a:%s:%h' "$file")" = 0:0:600:4294967296:1 ] || fail '文件身份或权限不匹配'
     [ "$(stat -c %b "$file")" -ge 8388608 ] || fail '专用空间未完整分配'
     [ "$(stat -c %d "$file")" = "$(stat -c %d /data)" ] || fail '文件不在 userdata'
     device=$(readlink -f /dev/block/mapper/userdata) || fail '无法识别 userdata'
@@ -229,11 +257,15 @@ apply_policy() {
 enable_swap() {
     if [ "$action" = boot ] && [ -e "$state/paused" ]; then save_result '自动启用已暂停'; exit 0; fi
     trap 'save_result "启动检查失败"' EXIT
+    check_base
+    if [ "$action" = enable ]; then
+        ensure_swapfile
+    fi
     check_file
     awk -v p="$file" 'NR>1 && $1!=p{exit 1}' /proc/swaps || fail '有其他交换设备，未作改动'
     if ! active; then
         [ -z "$(swap_row)" ] || fail '交换区大小异常'
-        [ "$(dd if="$file" bs=4096 count=1 2>/dev/null | sha256sum | awk '{print $1}')" = 5b0d53823e306422ff4579ca3a4b8f5be7aeed2088c306acc021afde1bd7d650 ] || fail '交换区头校验失败'
+        swap_magic_ok || fail '交换区头校验失败'
     fi
     startup_policy=; startup_persist=0
     if [ "$abi" = 3 ] || [ "$abi" = 4 ]; then
@@ -255,7 +287,7 @@ enable_swap() {
     fi
     mask=$(cat "$lru"); [ $((mask & 1)) -eq 1 ] || fail 'MGLRU 核心位未生效'
     if [ -n "$startup_policy" ]; then apply_policy "$startup_persist" $startup_policy; fi
-    if [ "$action" = enable ] && [ -f "$state/paused" ]; then rm -f /data/adb/memcomp-webui/paused; fi
+    if [ "$action" = enable ] && [ -f "$state/paused" ]; then rm -f "$state/paused"; fi
     trap - EXIT
     save_result '独立交换区已就绪'
 }
@@ -278,7 +310,7 @@ run_locked() {
     pause) : > "$state/paused"; save_result '已暂停下次启动';;
     vm)
         uint "$2" 0 200 && uint "$3" 0 7 || fail '系统参数超出范围'
-        check_file
+        check_base
         a=/proc/sys/vm/swappiness; b=/proc/sys/vm/page-cluster
         x=$(cat "$a"); y=$(cat "$b")
         if ! { set_node "$a" "$2" && set_node "$b" "$3"; }; then
@@ -286,7 +318,7 @@ run_locked() {
         fi
         save_result '本次启动的 VM 参数已更新';;
     apply|apply-v4)
-        check_file
+        check_base
         [ "$abi" = 3 ] || [ "$abi" = 4 ] || fail '策略和算法切换需要 R3 或 R4 内核'
         shift
         if [ "$action" = apply-v4 ]; then
