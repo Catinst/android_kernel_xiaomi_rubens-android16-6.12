@@ -70,7 +70,9 @@ def main():
             and top_lines
             and all(
                 re.fullmatch(
-                    r"variable symbol '[^']*\bswapper_spaces\b[^']*' changed",
+                    r"variable symbol changed from "
+                    r"'struct address_space\* swapper_spaces\[\d+\]' to "
+                    r"'struct address_space\* swapper_spaces\[\d+\]'",
                     line,
                 )
                 for line in top_lines
