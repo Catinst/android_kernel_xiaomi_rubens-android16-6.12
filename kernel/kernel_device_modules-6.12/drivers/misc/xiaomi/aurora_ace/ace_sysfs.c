@@ -5,6 +5,7 @@
 
 #include <asm/page.h>
 #include <linux/atomic.h>
+#include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/kobject.h>
 #include <linux/ktime.h>
