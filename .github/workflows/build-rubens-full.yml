@@ -95,19 +95,23 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /tmp/gki-device-cache
-          key: gki-device-6.12.58-aurora-r1-v1
+          key: gki-device-6.12.58-aurora-r1-memcomp-r4-v1
 
       - name: Unpack GKI device output (or build if cache miss)
         run: |
           if [ "${{ steps.cache-gki-device.outputs.cache-hit }}" = "true" ]; then
             mkdir -p out
             tar -xf /tmp/gki-device-cache/gki-device.tar.zst -C out --zstd
+            bash kernel/xaga/scripts/gki-reference.sh verify-source
           else
             JOBS=$(nproc)
             bash kernel/xaga/scripts/gki-reference.sh config
             JOBS="$JOBS" bash kernel/xaga/scripts/gki-reference.sh build
             JOBS="$JOBS" RUBENS_LOCALVERSION="-Aurora-R1" KBUILD_BUILD_USER=Snownights KBUILD_BUILD_HOST=FengYing bash kernel/xaga/scripts/gki-device-build.sh
           fi
+          for flag in CONFIG_MEMCOMP=y 'CONFIG_MEMCOMP_DEFAULT_COMPRESSOR="zstd"' CONFIG_CRYPTO_ZSTD=y CONFIG_ZSMALLOC=y '# CONFIG_ZRAM is not set' '# CONFIG_ZSWAP is not set'; do
+            grep -Fxq "$flag" out/gki-device/.config || { echo "Missing memcomp config flag: $flag" >&2; exit 1; }
+          done
           ls -la out/gki-device/Module.symvers out/gki-device/arch/arm64/boot/Image
 
       - name: Build xiaomi_mt6895_common.dtb, rubens.dtbo, and dtbo.img
@@ -153,18 +157,8 @@ jobs:
               M="$PWD/kernel-6.12/$sub" KBUILD_MODPOST_WARN=1 -j"$JOBS" modules || true
             find "$PWD/kernel-6.12/$sub" -maxdepth 2 -name "*.ko" -exec cp -f {} "$OUT/gki-core-mods/" \;
           done
-          # ZRAM + ZSMALLOC (in-tree GKI modules; zram depends on zsmalloc)
-          echo "=== Building GKI in-tree zsmalloc + zram ==="
-          make -C "$PWD/kernel-6.12" O="$OUT" ARCH=arm64 "LLVM=$LLVM" LLVM_IAS=1 \
-            M="$PWD/kernel-6.12/mm" KBUILD_MODPOST_WARN=1 -j"$JOBS" modules || true
-          cp -f "$PWD/kernel-6.12/mm/zsmalloc.ko" "$OUT/gki-core-mods/"
-          make -C "$PWD/kernel-6.12" O="$OUT" ARCH=arm64 "LLVM=$LLVM" LLVM_IAS=1 \
-            M="$PWD/kernel-6.12/drivers/block/zram" \
-            KBUILD_EXTRA_SYMBOLS="$PWD/kernel-6.12/mm/Module.symvers" \
-            KBUILD_MODPOST_WARN=1 -j"$JOBS" modules
-          cp -f "$PWD/kernel-6.12/drivers/block/zram/zram.ko" "$OUT/gki-core-mods/"
-          test -s "$OUT/gki-core-mods/zsmalloc.ko"
-          test -s "$OUT/gki-core-mods/zram.ko"
+          # memcomp R4 uses built-in zsmalloc=y (CONFIG_ZRAM/CONFIG_ZSWAP disabled).
+          # Do not stage zsmalloc.ko or zram.ko modules.
           # Build MTK USB3 Host controller module (xhci-mtk-hcd.ko) for OTG / C-to-C Host mode
           make -C "$PWD/kernel-6.12" O="$OUT" ARCH=arm64 "LLVM=$LLVM" LLVM_IAS=1 \
             M="$PWD/kernel-6.12/drivers/usb/host" \
@@ -233,11 +227,6 @@ jobs:
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/pwm/mtk-pwm.ko
           test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/irtx/mtk_irtx_pwm.ko
           test -s kernel/kernel_device_modules-6.12/drivers/media/platform/mtk-aie/mtk_aie.ko
-          # Open-source HyperOS 4 xswapd + mctrl memcg proactive ZRAM bridge
-          OUT="$PWD/out/gki-device" JOBS="$JOBS" \
-            bash kernel/xaga/scripts/build-vendor-one.sh drivers/misc/mediatek/rubens_xswapd \
-            CONFIG_RUBENS_XSWAPD=m
-          test -s kernel/kernel_device_modules-6.12/drivers/misc/mediatek/rubens_xswapd/rubens_xswapd.ko
           # Scene V3 compatibility: MT6895 DDR Devfreq + legacy /sys/module/mtk_fpsgo symlink
           OUT="$PWD/out/gki-device" JOBS="$JOBS" KBUILD_MODPOST_WARN=1 \
             bash kernel/xaga/scripts/build-vendor-one.sh drivers/devfreq \
@@ -389,6 +378,7 @@ jobs:
           # Collect & strip debug info from all built .ko (gki-core, cfg80211, vendor DM, external, gpu-support)
           while IFS= read -r ko; do
             base=$(basename "$ko")
+            case "$base" in zram.ko|zsmalloc.ko|rubens_xswapd.ko) continue;; esac
             /usr/lib/llvm-22/bin/llvm-strip --strip-debug "$ko" -o "$POOL/$base"
           done < <(find \
             out/gki-device/gki-core-mods \

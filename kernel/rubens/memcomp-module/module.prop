@@ -1,0 +1,6 @@
+id=memcomp_webui
+name=memcomp · Aurora
+version=4.0.0
+versionCode=5
+author=DSH
+description=仅限本机 rubens · Aurora R4 分级冷页回写、每日配额和换页提交统计，兼容 R2/R3

@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/Toolchain-Clang%2022.1.8%20%7C%20Rust%201.82.0-lightgrey" alt="Clang 22.1.8" />
   <img src="https://img.shields.io/badge/SELinux-Enforcing-brightgreen" alt="SELinux Enforcing" />
   <img src="https://img.shields.io/badge/Anti--Cheat-Aurora--ACE%20EL1-blueviolet" alt="Aurora-ACE EL1" />
-  <img src="https://img.shields.io/badge/Stage--1%20Modules-314%20%2F%20314%20(0%20Errors)-success" alt="314/314 Modules" />
+  <img src="https://img.shields.io/badge/Stage--1%20Modules-311%20%2F%20311%20(0%20Errors)-success" alt="311/311 Modules" />
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
@@ -29,7 +29,7 @@ Android GKI **6.12** kernel and vendor module tree (**Aurora Kernel 6.12 R1**) f
 | **Kernel Version** | `6.12.58-Aurora-R1` |
 | **Toolchain** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
 | **Root / Security** | External LKM **KernelSU 3.3.2** (UAPI 7), native **`SELinux Enforcing`** |
-| **Module Coverage** | **314 / 314** stage-1 modules (`audit-modules.py`: `0 errors`, `0 unresolved weak imports`) |
+| **Module Coverage** | **311 / 311** stage-1 modules (`audit-modules.py`: `0 errors`, `0 unresolved weak imports`; `zsmalloc` built-in for `memcomp`) |
 | **Verified ROMs** | HyperOS 4 (`OS4.0.5.0` / Android 17 SDK 37) & HyperOS 2 (`OS2.0.208.0` / Android 15 SDK 35) |
 | **DT Strategy** | Platform base `xiaomi_mt6895_common.dtb` + stock `dtbo` / `lk` preserved (optional `rubens.dtbo` verified) |
 
@@ -50,7 +50,7 @@ All subsystems below have been verified on physical Redmi K50 hardware under `SE
 | **67W Fast Charge & USB** | ✅ Working | Dual `sc8551` charge pumps + dual-batch fuel-gauge support (**`NFG1000B`** & **TI `BQ27Z561`** SHA-256 `ALT_MAC` fix, verified up to ~9.3 A); `mtk_pd_charging` + `mi_thermal_interface`; dual-role USB (`mtu3`) + **USB 3.0 OTG (`xhci-mtk-hcd`)** + MTP >1 MB fix |
 | **5G / Wi-Fi / BT / NFC / GPS / IR** | ✅ Working | 5G modem (`ccci_dpmaif` / `ccci_ccif`) + **MD1c EMI-MPU V2** (`GIC 266` IRQ ack for `0x3104` modem stability) + **MD1-ABI-fix1** five-slot `[modem en]:%c-0-0-0-0` format + `ccci_fs` `EBUSY` ratelimit, `b_t` firmware flavor & P2P scan race fix (Wi-Fi, 5 GHz Hotspot `ap0`, Bluetooth, Mi Share), GPS (`gps_drv_dl_v050`), NFC (`nxp_i2c` + `p73` eSE), IR blaster (`mtk_irtx_pwm`) |
 | **Audio / Haptics / Sensors / NPU** | ✅ Working | Dual `tfa9874` speakers, Dolby Atmos, 32-task ADSP IPI DMA table, earpiece/mic `VAUD18` LDO; `aw86927` VBAT compensation; SCP 5.10 mailbox + `elliptic` ultrasound proximity; MT6895 **APUSYS Midware 2.0 + `apu_top`** NPU |
-| **HyperOS 4 Memory & Freezer** | ✅ Working | Open-source GKI-compatible **`rubens_xswapd`** (proactive ZRAM reclaim + `mctrl` bridge, XArray per-memcg storage); **7 Xiaomi Millet tombstone modules** (`millet_core`, `binder_gki`, `millet_binder`, `millet_hs`, `millet_pkg`, `millet_sig`, `millet_oem_cgroup`, Netlink proto 30) |
+| **HyperOS 4 Memory & Freezer** | ✅ Working | In-kernel **`memcomp R4 + fix1`** compressed memory subsystem (`CONFIG_MEMCOMP=y`, `zstd`, built-in `zsmalloc`, replacing ZRAM/ZSWAP): unified `policy_v4` governor (`MemAvailable` 85%/90%/95% tiers, CPU/I/O backoff, cold-page aging, daily UFS swap writeback budget, `folio_clear_active` refault discard fix) + companion WebUI KSU module (`kernel/rubens/memcomp-module/`); **7 Xiaomi Millet tombstone modules** (`millet_core`, `binder_gki`, `millet_binder`, `millet_hs`, `millet_pkg`, `millet_sig`, `millet_oem_cgroup`, Netlink proto 30) |
 | **Power & EL3 Stability** | ✅ Fixed | UFS sleep SMC & regulator fix; **WDT1** `suspend_late`/`resume_early` boot watchdog pause for safe deep sleep (`s2idle`); **dual-defense `s2idle` (`0x01011f01`) fix** in `xiaomi_mt6895_common.dts` + `lpm-mhsp.c` preventing unguarded cpuidle entry into BL31 `SUSPEND_POWER_OFF` (`gpueb.c:217` EL3 panic), while preserving all 6 safe deep-idle states; high-frequency `ccci_fs`/FTS/`cm_mgr`/DISP kernel log spam silenced |
 | **Kernel Anti-Cheat & Integrity** | ✅ Working | Integrated lightweight **Aurora-ACE** (`aurora_ace.ko`, ACE-v1) EL1 runtime anti-cheat & integrity subsystem (KMI 6 ABI-clean): event-driven LKM lifecycle & symbol-profile auditing against physical-memory R/W drivers, SHA-256 + CRC32 ARM64 prologue & inline-trampoline integrity verification on power-efficient deferrable workqueues (`s2idle`-guarded), immutable refcount anti-unload lock, reboot-mode guard, and `/sys/kernel/aurora_ace/` telemetry; zero foreground fast-path overhead and fully compatible with `SELinux Enforcing` and non-root / KSU setups |
 
@@ -67,11 +67,11 @@ The directory layout follows MediaTek's official 6.12 GKI tree structure:
 
 ```text
 android_kernel_xiaomi_rubens-android16-6.12/
-├── .github/workflows/                 # CI pipelines (GKI, full 314-module build, ELF audit, DTBO check, KSU)
+├── .github/workflows/                 # CI pipelines (GKI, full 311-module build, ELF audit, DTBO check, KSU)
 ├── kernel/
 │   ├── kernel-6.12 -> ../kernel-6.12  # Symlink to official ACK android16-6.12 checkout (not vendored in git)
-│   ├── kernel_device_modules-6.12/    # MediaTek & Xiaomi 6.12 vendor device modules (incl. rubens_xswapd, millet, aurora_ace)
-│   ├── rubens/                        # Redmi K50 golden module load lists & diagnostic modules
+│   ├── kernel_device_modules-6.12/    # MediaTek & Xiaomi 6.12 vendor device modules (incl. millet, aurora_ace)
+│   ├── rubens/                        # Redmi K50 golden module load lists, memcomp R4 controller module & diagnostics
 │   └── xaga/                          # Shared MT6895 base DTS/DTBO sources, build scripts, patches & docs
 ├── vendor/mediatek/kernel_modules/    # Out-of-tree modules (Mali r54, conninfra/gen4m/bt, mtkcam, fpsgo, etc.)
 ├── README.md                          # English documentation
@@ -88,7 +88,7 @@ This repository uses GitHub Actions (`ubuntu-24.04`) with cached LLVM 22.1.8, `p
 | Workflow | Purpose |
 |---|---|
 | [`.github/workflows/build-gki-612.yml`](.github/workflows/build-gki-612.yml) | Builds official ACK 6.12.58 reference + device GKI `Image` with STG ABI & CRC verification |
-| [`.github/workflows/build-rubens-full.yml`](.github/workflows/build-rubens-full.yml) | Full build of `xiaomi_mt6895_common.dtb`, `rubens.dtbo`, in-tree GKI modules, vendor modules, K50-specific drivers, `rubens_xswapd`, 7 Millet modules, `aurora_ace`, APUSYS, Mali r54, connectivity & camera |
+| [`.github/workflows/build-rubens-full.yml`](.github/workflows/build-rubens-full.yml) | Full build of `xiaomi_mt6895_common.dtb`, `rubens.dtbo`, in-tree GKI modules, vendor modules, K50-specific drivers, 7 Millet modules, `aurora_ace`, APUSYS, Mali r54, connectivity & camera (with `memcomp R4` built-in GKI core) |
 | [`.github/workflows/audit-and-stage-rubens.yml`](.github/workflows/audit-and-stage-rubens.yml) | Strict ELF symbol/CRC audit (`0 errors`, `0 unresolved weak imports`) and `stage1` / `vendor_dlkm.img` packaging |
 | [`.github/workflows/check-rubens-dtbo.yml`](.github/workflows/check-rubens-dtbo.yml) | Fast `xiaomi_mt6895_common.dtb` + `rubens.dtbo` symbol & `fdtoverlay` check |
 | [`.github/workflows/build-rubens-ksu.yml`](.github/workflows/build-rubens-ksu.yml) | Builds matching external KernelSU LKM against the verified KMI 6 `Module.symvers` |

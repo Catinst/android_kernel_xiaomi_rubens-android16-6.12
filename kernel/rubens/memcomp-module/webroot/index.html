@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>memcomp · Aurora</title>
+  <link rel="stylesheet" href="/internal/insets.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body><main>
+  <header class="line">
+    <div><small>AURORA <span id="abi">· RUBENS</span></small><h1>memcomp</h1></div>
+    <button id="refresh" aria-label="刷新数据"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8.5 8.5 0 1 0 0 5M20 4v6h-6"/></svg>刷新</button>
+  </header>
+  <div class="line stamp"><span id="state" class="tag">连接中</span><span id="stamp">正在读取内核</span></div>
+  <nav aria-label="面板">
+    <button id="tab-home" aria-controls="home" aria-pressed="true">概览</button>
+    <button id="tab-tune" aria-controls="tune" aria-pressed="false">策略</button>
+    <button id="tab-io" aria-controls="io" aria-pressed="false">读写</button>
+  </nav>
+  <div id="msg" role="status"></div>
+  <p id="compat" hidden></p>
+  <div id="home">
+    <section class="hero">
+      <div class="line"><h2>内存压缩</h2><b id="algorithm">—</b></div>
+      <div class="line">
+        <div><strong id="ratio">—</strong><p>压缩数据 ÷ 逻辑数据</p></div>
+        <svg class="layers" viewBox="0 0 140 92" aria-hidden="true">
+          <path d="m70 45 60 20-60 20-60-20z"/><path d="m70 31 60 20-60 20-60-20z"/>
+          <path d="m70 17 60 20-60 20-60-20z"/><path d="m70 3 60 20-60 20-60-20z"/>
+        </svg>
+      </div>
+      <div class="grid stats">
+        <div>逻辑数据<b id="logical">—</b></div><div>压缩数据<b id="compressed">—</b></div>
+        <div>物理池占用<b id="pool">—</b></div><div>可用内存<b id="available">—</b></div>
+      </div>
+      <p>逻辑量与压缩量含已回写条目。池占用按实际分配的内存计算。</p>
+    </section>
+    <section class="r3" hidden>
+      <div class="line"><h2>主动回写</h2><span class="tag" id="gate">—</span></div>
+      <div class="grid stats"><div>池内可回写量<b id="resident">—</b></div><div>冷页策略<b id="liveMode">—</b></div></div>
+      <div class="grid stats r4" hidden>
+        <div>内存需求档位<b id="tier">—</b></div><div>内存水位<b id="memoryLoad">—</b></div>
+        <div>CPU 利用率<b id="cpuLoad">—</b></div><div>I/O 等待<b id="ioWait">—</b></div>
+        <div>准入状态<b id="defer">—</b></div><div>最低冷龄<b id="coldSeconds">—</b></div>
+        <div>本窗口剩余额度<b id="windowBudget">—</b></div>
+      </div>
+      <div class="line"><span>今日计费</span><b id="usageToday">—</b></div>
+      <progress id="dailyBar" max="1" value="0" aria-label="今日主动回写配额使用率"></progress>
+      <p id="dailyNote"></p><p>每天北京时间 00:00 更新。仅计 memcomp 主动回写，提交失败也计入。普通换页不受此配额限制。</p>
+      <p>运行中由内核逐页计费。每 3 分钟检查一次，计数变化才保存。同日重启恢复最近记录，意外断电可能漏记。</p>
+    </section>
+    <section>
+      <div class="line"><h2>独立 UFS 交换区</h2><span id="backend">—</span></div>
+      <progress id="bar" max="1" value="0" aria-label="交换区占用率"></progress>
+      <div class="line"><b id="usage">—</b><span id="auto">—</span></div>
+      <div class="grid stats"><div>MGLRU 核心<b id="lru">—</b></div><div>内存压力 · 10 秒<b id="psi">—</b></div></div>
+      <p>仅用于本机专用的 4 GiB 文件。暂停自启不影响当前交换区，下次启动也不会恢复策略。</p>
+      <div class="actions"><button class="primary" id="enable" disabled>启用并自启</button><button id="pause" disabled>暂停自启</button><button id="disable" disabled>停用</button></div>
+      <p id="last"></p>
+    </section>
+  </div>
+  <div id="tune" hidden>
+    <div class="r3" hidden>
+      <section>
+        <div class="line"><h2>压缩与冷页回写</h2><span class="tag" id="dirty">—</span></div>
+        <div class="grid">
+          <label>新数据算法<select id="codec"><option value="zstd">ZSTD</option><option value="lz4">LZ4</option></select></label>
+          <label class="r3-only" hidden>主动回写<select id="mode"><option value="0">关闭</option><option value="1">保守</option><option value="2">均衡</option><option value="3">积极</option></select></label>
+          <label class="r4" hidden>主动回写<select id="enabled"><option value="0">关闭</option><option value="1">开启</option></select></label>
+        </div>
+        <p id="hintMode"></p><p>切换仅影响新请求，旧数据仍按原算法读取。</p>
+        <div class="grid">
+          <label>每日配额 · MiB<input id="quota" type="text" inputmode="numeric" maxlength="7"><span>0 不限，最多 1048576</span></label>
+          <label class="r4" hidden>冷度<select id="coldProfile"><option value="1">谨慎</option><option value="2">均衡</option><option value="3">积极</option></select></label>
+          <label class="r4" hidden>回写力度<select id="strength"><option value="1">轻</option><option value="2">中</option><option value="3">强</option></select></label>
+        </div>
+        <p>配额仅限制 memcomp 主动回写。较高力度可能增加主动回写提交量。</p>
+      </section>
+      <section class="r4" hidden>
+        <div class="line"><h2>分级内存水位</h2><b>千分比 ‰</b></div>
+        <p>按总内存计算。水位须满足 1 ≤ 停止 &lt; 轻度 &lt; 中度 &lt; 临界 &lt; 1000。</p>
+        <div class="grid">
+          <label>轻度<input id="memStart" type="text" inputmode="numeric" maxlength="3"><span id="memStartHint"></span></label>
+          <label>中度<input id="memMid" type="text" inputmode="numeric" maxlength="3"><span id="memMidHint"></span></label>
+          <label>临界<input id="memCritical" type="text" inputmode="numeric" maxlength="3"><span id="memCriticalHint"></span></label>
+          <label>停止<input id="memStop" type="text" inputmode="numeric" maxlength="3"><span id="memStopHint"></span></label>
+        </div>
+        <h3>CPU 门限</h3>
+        <div class="grid">
+          <label>忙阈值 · 100–1000 ‰<input id="cpuBusy" type="text" inputmode="numeric" maxlength="4"><span id="cpuBusyHint"></span></label>
+        </div>
+      </section>
+      <section>
+        <details>
+        <summary>高级 · 压缩池水位与扫描</summary>
+        <p>按总内存 <span id="memTotal">—</span> 计算，范围 1–1000。任一项达到高值即允许回写，两项均降至各自低值或以下时停止。</p>
+        <h3>池内可回写量</h3>
+        <div class="grid">
+          <label>启动高值<input id="logicalStart" type="text" inputmode="numeric" maxlength="4"><span id="logicalStartHint"></span></label>
+          <label>停止低值<input id="logicalStop" type="text" inputmode="numeric" maxlength="4"><span id="logicalStopHint"></span></label>
+        </div>
+        <h3>压缩池实际占用</h3>
+        <div class="grid">
+          <label>启动高值<input id="poolStart" type="text" inputmode="numeric" maxlength="4"><span id="poolStartHint"></span></label>
+          <label>停止低值<input id="poolStop" type="text" inputmode="numeric" maxlength="4"><span id="poolStopHint"></span></label>
+          <label>容量目标<input id="target" type="text" inputmode="numeric" maxlength="4"><span id="targetHint"></span></label>
+          <p>软目标用于调整回写力度，独立于高低阈值。实际占用可超过目标。</p>
+        </div>
+        <div class="grid"><label>每轮扫描上限<input id="batch" type="text" inputmode="numeric" maxlength="3"><span>1–512 条</span></label></div>
+        </details>
+        <p id="policyState"></p>
+        <div class="actions"><button id="defaults">填入默认</button><button id="revert">撤销编辑</button><button class="primary" id="apply" disabled>应用并保存</button></div>
+        <p id="validation" role="status"></p>
+        <p>保存后立即生效，下次启用交换区时恢复。</p>
+      </section>
+    </div>
+    <section>
+      <h2>系统回收参数</h2><p>影响全系统，仅本次启动有效。</p>
+      <div class="grid">
+        <label>换页倾向 · 0–200<input id="swappiness" type="text" inputmode="numeric" maxlength="3"></label>
+        <label>预读阶数 · 0–7<input id="cluster" type="text" inputmode="numeric" maxlength="1"></label>
+      </div>
+      <button id="save" disabled>应用系统参数</button><p id="vmNote" role="status"></p>
+    </section>
+  </div>
+  <div id="io" hidden>
+    <section class="r4" hidden>
+      <div class="line"><h2>换页写入提交量</h2><span>本次开机</span></div>
+      <div class="grid stats">
+        <div>原生换页<b id="nativeSubmit">—</b></div><div>memcomp 传输<b id="transportSubmit">—</b></div>
+        <div>合计<b id="totalSubmit">—</b></div>
+      </div>
+      <p>按尝试提交的 4 KiB 页换算，含失败的提交。闪存实际写入量无法由此计算。</p>
+    </section>
+    <section class="r3" hidden>
+      <div class="line"><h2>打包读写</h2><span>本次开机</span></div>
+      <div class="grid stats">
+        <div>打包写入<b id="packedOut">—</b></div><div>打包读取<b id="packedIn">—</b></div>
+        <div>写入对象<b id="writeObjects">—</b></div><div>成功解码对象<b id="readObjects">—</b></div>
+        <div>有效压缩载荷<b id="payload">—</b></div><div>读取缓存命中<b id="hits">—</b></div>
+      </div>
+      <p>读写量按每页 4 KiB 换算。有效载荷仅统计成功写入的压缩内容。读取不含维护路径。</p>
+    </section>
+    <section class="r3" hidden>
+      <h2>其他回写统计</h2>
+      <div class="grid stats">
+        <div>未打包写入<b id="rawOut">—</b></div><div>未打包读取<b id="rawIn">—</b></div>
+        <div>写入错误<b id="writeErrors">—</b></div><div>读取错误<b id="readErrors">—</b></div>
+        <div>配额拒绝<b id="denied">—</b></div><div>计费日 · 北京时间<b id="quotaDay">—</b></div>
+      </div>
+    </section>
+    <section>
+      <div class="line"><h2>SWAP IO</h2><span>本次开机</span></div>
+      <div class="grid stats"><div>从 SWAP 读出<b id="in">—</b></div><div>写入 SWAP<b id="out">—</b></div></div>
+      <p>系统计数含普通换页，不能用于推算压缩池读写量或闪存实际磨损。</p>
+    </section>
+    <section>
+      <div class="line"><h2>Memory Info</h2><span>内核实时数据</span></div>
+      <div id="memoryGrid" class="memory-grid"></div>
+      <p>数值来自 /proc/meminfo，单位统一换算为 KiB、MiB 或 GiB。</p>
+    </section>
+    <details><summary>原始诊断数据</summary><pre id="diag"></pre></details>
+  </div>
+  <footer>仅适用于本机 rubens · 4 KiB · v4.0</footer>
+  <dialog id="dialog">
+    <h2>停用独立交换区？</h2><p>仅在零占用且可用内存超过 1 GiB 时执行。保留原文件并暂停自启，内存压缩继续运行。</p>
+    <div class="actions"><button id="cancel" autofocus>取消</button><button id="confirm">确认停用</button></div>
+  </dialog>
+</main><script src="app.js"></script></body>
+</html>
