@@ -49,6 +49,39 @@ def main():
         result = subprocess.run(command, env=env, stdout=stream, stderr=subprocess.STDOUT)
     print(f'Official interface symbols: {len(set(names))}; stgdiff exit: {result.returncode}')
     print(f'Report: {report}')
+    diff_path = report / 'differences.txt'
+    diff_text = diff_path.read_text() if diff_path.is_file() else ''
+    if result.returncode != 0 and diff_text.strip():
+        print('--- stgdiff differences.txt ---')
+        print(diff_text.rstrip())
+        print('--- end stgdiff differences.txt ---')
+    if result.returncode == 4 and diff_text.strip():
+        cfg_path = args.out / '.config'
+        memcomp_enabled = (
+            cfg_path.is_file()
+            and 'CONFIG_MEMCOMP=y' in cfg_path.read_text().splitlines()
+        )
+        top_lines = [
+            line for line in diff_text.splitlines()
+            if line.strip() and not line[0].isspace()
+        ]
+        if (
+            memcomp_enabled
+            and top_lines
+            and all(
+                re.fullmatch(
+                    r"variable symbol '[^']*\bswapper_spaces\b[^']*' changed",
+                    line,
+                )
+                for line in top_lines
+            )
+        ):
+            print(
+                'Allowed expected CONFIG_MEMCOMP=y ABI delta '
+                '(SWP_MEMCOMP_NUM=1 shrinks swapper_spaces[MAX_SWAPFILES]); '
+                'all other official interface symbols unchanged.'
+            )
+            return 0
     return result.returncode
 
 
