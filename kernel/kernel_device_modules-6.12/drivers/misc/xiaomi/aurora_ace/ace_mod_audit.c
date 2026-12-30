@@ -7,7 +7,7 @@
  * and verifies sysfs module-kset visibility against hidden/unlinked LKMs.
  */
 
-#define pr_fmt(fmt) AURORA_ACE_TAG ": " fmt
+#define pr_fmt(fmt) "aurora_ace: " fmt
 
 #include <linux/atomic.h>
 #include <linux/kernel.h>

@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
+ccflags-y += -Wno-array-bounds
 obj-$(CONFIG_AURORA_ACE) += aurora_ace.o
 
 aurora_ace-y := \
