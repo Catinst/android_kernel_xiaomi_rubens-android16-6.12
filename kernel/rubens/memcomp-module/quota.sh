@@ -3,7 +3,7 @@ set -eu
 umask 077
 export PATH=/system/bin:/system/xbin
 moddir=${0%/*}
-dir=/data/adb/memcomp-webui
+dir=/data/adb/Aurora_Add_on
 [ -d "$dir" ] && [ ! -L "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = '0:700' ] || exit 1
 [ ! -L "$dir/checkpoint.lock" ] || exit 1
 checkpoint_loop() {

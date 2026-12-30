@@ -105,7 +105,7 @@ function exec(action, args) {
       if (code !== 0 && code !== '0') reject(Error(String(err || out || '操作失败').slice(0,220)));
       else resolve(String(out || ''));
     };
-    try { window.ksu.exec('/system/bin/sh /data/adb/modules/memcomp_webui/mcctl.sh ' + op, '{}', cb); }
+    try { window.ksu.exec('M=/data/adb/modules/Aurora_Add_on/mcctl.sh; [ -f "$M" ] || M=/data/adb/modules/memcomp_webui/mcctl.sh; /system/bin/sh "$M" ' + op, '{}', cb); }
     catch (err) { clearTimeout(timer); delete window[cb]; reject(err); }
   });
 }
