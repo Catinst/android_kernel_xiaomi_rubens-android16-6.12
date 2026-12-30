@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+
+config AURORA_ACE
+	tristate "Aurora-ACE EL1 Kernel Anti-Cheat & Integrity Subsystem"
+	depends on ARM64 && MODULES && SYSFS
+	default m
+	help
+	  Lightweight, KMI-6 ABI-compliant EL1 runtime integrity and anti-tamper
+	  monitor for Redmi K50 (rubens / MT6895). Provides real-time module
+	  lifecycle & heuristic profile auditing, ARM64 prologue SHA-256/CRC32
+	  integrity verification on power-efficient deferrable workqueues,
+	  immutable module reference locking, and PM/reboot lifecycle guards.

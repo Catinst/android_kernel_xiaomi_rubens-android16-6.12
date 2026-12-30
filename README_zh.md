@@ -10,7 +10,8 @@
   <img src="https://img.shields.io/badge/SoC-MediaTek%20MT6895-orange" alt="MediaTek MT6895" />
   <img src="https://img.shields.io/badge/Toolchain-Clang%2022.1.8%20%7C%20Rust%201.82.0-lightgrey" alt="Clang 22.1.8" />
   <img src="https://img.shields.io/badge/SELinux-Enforcing-brightgreen" alt="SELinux Enforcing" />
-  <img src="https://img.shields.io/badge/Stage--1%20Modules-313%20%2F%20313%20(0%20Errors)-success" alt="313/313 Modules" />
+  <img src="https://img.shields.io/badge/Anti--Cheat-Aurora--ACE%20EL1-blueviolet" alt="Aurora-ACE EL1" />
+  <img src="https://img.shields.io/badge/Stage--1%20Modules-314%20%2F%20314%20(0%20Errors)-success" alt="314/314 Modules" />
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
@@ -28,7 +29,7 @@
 | **内核版本** | `6.12.58-Aurora-R1` |
 | **工具链** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
 | **Root 与安全** | 外置 LKM **KernelSU 3.3.2**（UAPI 7），原生 **`SELinux Enforcing`** |
-| **模块覆盖率** | **313 / 313** 一阶段模块（`audit-modules.py` 严格审计：`0 errors`、`0 unresolved weak imports`） |
+| **模块覆盖率** | **314 / 314** 一阶段模块（`audit-modules.py` 严格审计：`0 errors`、`0 unresolved weak imports`） |
 | **已验证系统** | HyperOS 4（`OS4.0.5.0` / Android 17 SDK 37）与 HyperOS 2（`OS2.0.208.0` / Android 15 SDK 35） |
 | **设备树方案** | 平台基座 `xiaomi_mt6895_common.dtb` + 保留原厂 `dtbo` / `lk`（同步维护可叠加的 `rubens.dtbo`） |
 
@@ -51,6 +52,7 @@
 | **音频 / 马达 / 传感器 / NPU** | ✅ 正常 | 双 `tfa9874` 外放、杜比全景声、32 项 ADSP IPI DMA 表与听筒/录音 `VAUD18` LDO；`aw86927` 线性马达 VBAT 补偿；SCP 5.10 邮箱与 `elliptic` 超声接近传感器；原生启用 MT6895 **APUSYS Midware 2.0 + `apu_top`** NPU |
 | **HyperOS 4 内存与墓碑** | ✅ 正常 | 纯开源 GKI 兼容 **`rubens_xswapd`**（基于 XArray 的 memcg 主动 ZRAM 回收与 `mctrl` 桥接，不破 KMI 6）；完整移植 **7 个 Xiaomi Millet 墓碑模块**（`millet_core`、`binder_gki`、`millet_binder`、`millet_hs`、`millet_pkg`、`millet_sig`、`millet_oem_cgroup`，Netlink 协议 30） |
 | **电源与 EL3 稳定性** | ✅ 已修复 | 修复 UFS 休眠 SMC 与供电模式；**WDT1** 在 `suspend_late`/`resume_early` 暂停 31 秒启动看门狗保障自然深睡（`s2idle`）不触发 HWT；在 `xiaomi_mt6895_common.dts` 与 `lpm-mhsp.c` 落地 **`s2idle` (`0x01011f01`) 双保险防护**，根治 cpuidle 误入 BL31 `SUSPEND_POWER_OFF` 引发的 `gpueb.c:217` EL3 断言随机重启，同时完整保留其余 6 级安全深睡态；消音 `ccci_fs`/FTS/`cm_mgr`/DISP 高频刷屏日志 |
+| **内核态反作弊与完整性防护** | ✅ 正常 | 集成轻量级 **Aurora-ACE**（`aurora_ace.ko`，ACE-v1 EL1 反作弊与完整性子系统，不破 KMI 6 ABI）：支持事件驱动的 LKM 生命周期与物理内存读写驱动特征审计、基于 `s2idle` 休眠守卫与节能延迟队列的 ARM64 Prologue SHA-256 + CRC32 完整性校验（识别 Inline/跳板补丁）、不可变引用计数防卸载锁定、重启模式守卫及 `/sys/kernel/aurora_ace/` 遥测节点；前台零感知开销，原生兼容 `SELinux Enforcing` 与无 Root / KSU 环境 |
 
 ### 已知限制
 
@@ -65,10 +67,10 @@
 
 ```text
 android_kernel_xiaomi_rubens-android16-6.12/
-├── .github/workflows/                 # GitHub Actions CI（GKI、313 全量模块、ELF 审计、DTBO、KSU）
+├── .github/workflows/                 # GitHub Actions CI（GKI、314 全量模块、ELF 审计、DTBO、KSU）
 ├── kernel/
 │   ├── kernel-6.12 -> ../kernel-6.12  # 指向官方 ACK android16-6.12 源码的符号链接（不进本仓库 git）
-│   ├── kernel_device_modules-6.12/    # MTK / 小米 6.12 厂商设备模块（含 rubens_xswapd、Millet 墓碑等）
+│   ├── kernel_device_modules-6.12/    # MTK / 小米 6.12 厂商设备模块（含 rubens_xswapd、Millet 墓碑、Aurora-ACE 等）
 │   ├── rubens/                        # Redmi K50 黄金模块加载顺序清单与诊断模块
 │   └── xaga/                          # MT6895 公共基座 DTS/DTBO 源码、构建脚本、补丁与文档
 ├── vendor/mediatek/kernel_modules/    # 外部内核模块（Mali r54、conninfra/gen4m/bt、mtkcam、fpsgo 等）
@@ -86,7 +88,7 @@ android_kernel_xiaomi_rubens-android16-6.12/
 | 工作流 | 作用说明 |
 |---|---|
 | [`.github/workflows/build-gki-612.yml`](.github/workflows/build-gki-612.yml) | 编译官方 ACK 6.12.58 参考与设备侧 GKI `Image`，执行 STG ABI 与导出符号 CRC 校验 |
-| [`.github/workflows/build-rubens-full.yml`](.github/workflows/build-rubens-full.yml) | 全量构建 `xiaomi_mt6895_common.dtb`、`rubens.dtbo`、树内 GKI 模块、MT6895 厂商模块、K50 专属驱动、`rubens_xswapd`、7 个 Millet 墓碑模块、APUSYS、Mali r54、连通性与四摄模块 |
+| [`.github/workflows/build-rubens-full.yml`](.github/workflows/build-rubens-full.yml) | 全量构建 `xiaomi_mt6895_common.dtb`、`rubens.dtbo`、树内 GKI 模块、MT6895 厂商模块、K50 专属驱动、`rubens_xswapd`、7 个 Millet 墓碑模块、`aurora_ace`、APUSYS、Mali r54、连通性与四摄模块 |
 | [`.github/workflows/audit-and-stage-rubens.yml`](.github/workflows/audit-and-stage-rubens.yml) | 执行严格 ELF 符号与 CRC 审计（`0 errors`、`0 unresolved weak imports`）并产出 `stage1` 模块包与 `vendor_dlkm.img` |
 | [`.github/workflows/check-rubens-dtbo.yml`](.github/workflows/check-rubens-dtbo.yml) | 快速校验 `xiaomi_mt6895_common.dtb`、`rubens.dtbo` 符号解析与 `fdtoverlay` 试叠加 |
 | [`.github/workflows/build-rubens-ksu.yml`](.github/workflows/build-rubens-ksu.yml) | 基于同一份 KMI 6 `Module.symvers` 编译匹配的外置 KernelSU LKM |
