@@ -1,4 +1,4 @@
-# Aurora Kernel 6.12 R1｜Redmi K50 (`rubens`)
+# Aurora Kernel 6.12 R2｜Redmi K50 (`rubens`)
 
 <p align="center">
   <a href="README.md">English</a> | <b>简体中文</b>
@@ -15,7 +15,7 @@
   <img src="https://img.shields.io/badge/License-GPL--2.0-yellow" alt="GPL-2.0" />
 </p>
 
-面向 **Redmi K50**（`rubens` / `22041211AC`，天玑 8100 / `MT6895`）的 Android GKI **6.12** 内核与厂商模块源码树（**Aurora Kernel 6.12 R1**）。基于官方 AOSP ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / **KMI 6**）构建，完整通过官方 STG ABI 校验，不破坏 GKI 核心 ABI，原生运行于 **`SELinux Enforcing`**。
+面向 **Redmi K50**（`rubens` / `22041211AC`，天玑 8100 / `MT6895`）的 Android GKI **6.12** 内核与厂商模块源码树（**Aurora Kernel 6.12 R2**）。基于官方 AOSP ACK `android16-6.12-2025-12_r1`（Linux **6.12.58** / **KMI 6**）构建，完整通过官方 STG ABI 校验，不破坏 GKI 核心 ABI，原生运行于 **`SELinux Enforcing`**。
 
 ---
 
@@ -26,7 +26,7 @@
 | **适配机型** | Redmi K50（`rubens` / `22041211AC`） |
 | **平台芯片** | MediaTek 天玑 8100（`MT6895Z/TCZA`，ARM64） |
 | **内核基线** | 官方 ACK [`android16-6.12-2025-12_r1`](https://android.googlesource.com/kernel/common/+/67fe3c9df146f5752b3cd5c69c8e0460221a8018) — Linux **6.12.58** / **KMI 6** |
-| **内核版本** | `6.12.58-Aurora-R1` |
+| **内核版本** | `6.12.58-Aurora-R2` |
 | **工具链** | LLVM / Clang **22.1.8** + LLD 22.1.8 + Rust **1.82.0** + `pahole` **1.28** + AOSP `bindgen` 0.69.5 |
 | **Root 与安全** | 外置 LKM **KernelSU 3.3.2**（UAPI 7），原生 **`SELinux Enforcing`** |
 | **模块覆盖率** | **311 / 311** 一阶段模块（`audit-modules.py` 严格审计：`0 errors`、`0 unresolved weak imports`；`zsmalloc` 已随 `memcomp` 内置进内核） |
