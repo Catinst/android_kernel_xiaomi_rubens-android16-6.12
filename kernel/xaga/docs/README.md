@@ -22,6 +22,25 @@
 > 04–07 目前只有约定编号与主题，文件由对应负责同事新增；编号与文件名请保持一致，
 > 这样交叉引用（README、CONTRIBUTING、其它文档）不会失效。
 
+## rubens ISP7 RAW 资源协商
+
+`V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC`（`0x009819e2`）使用动态字节数组。
+TRY 和 SET 按长度选择布局，向 HAL 回写协商结果时保留格式指针、填充和保留区。
+
+| 长度 | 格式信息 | 硬件模式 |
+|---|---|---|
+| 80 字节 | `sink_fmt` 指针 | 偏移 72 为 `status`，沿用独立的模式控件 |
+| 88 字节 | `sink_fmt` 指针 | 偏移 72 为 64 位 `hw_mode`，尾部保留 8 字节 |
+| 104 字节 | 内嵌宽、高和格式码 | 偏移 80 为 64 位 `hw_mode`，尾部保留 16 字节 |
+
+GET 按最近一次成功 SET 的长度返回资源信息，指针和保留区清零。
+首次 SET 前 GET 返回 `-ENODATA`。此改动仅覆盖 RAW 资源控件。
+
+重新导入厂商源码后可运行[补丁 54](../scripts/patches/54-rubens-camera-resource.sh)。
+在仓库根目录运行 `python3 kernel/xaga/tests/test-rubens-camera-resource.py`，
+检查布局切换、字段回写和错误长度。真机复测时记录 HAL 请求长度，
+切换主摄、前摄和超广角后退出重开，检查预览是否持续出帧。
+
 ## 阅读顺序建议
 
 **第一次接触这个项目（想跑起来）**

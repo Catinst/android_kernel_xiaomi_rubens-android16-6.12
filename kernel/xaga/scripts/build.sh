@@ -129,6 +129,12 @@ wire_check() {
   grep -q 'XAGA-PORT: tinysys-scmi-provider' "$DM/drivers/misc/mediatek/tinysys_scmi/Makefile" && echo "  tinysys SCMI 真机实现     OK" || { echo "  SCMI 补丁缺失 (scripts/patches/13)"; fail=1; }
   grep -q 'XAGA-PORT: tinysys-mailbox' "$DM/drivers/mailbox/Makefile" && echo "  tinysys mailbox 传输     OK" || { echo "  mailbox 补丁缺失 (scripts/patches/14)"; fail=1; }
   grep -q 'XAGA-PORT: ufs-hardware-suppliers' "$DM/drivers/ufs/ufs-mediatek.c" && grep -q 'XAGA-PORT: ufs-hardware-suppliers' "$WS/kernel/xaga/dtbo/mediatek/xiaomi_mt6895_common.dts" && echo "  UFS 真机供应者依赖       OK" || { echo "  UFS 真机补丁缺失 (scripts/patches/12)"; fail=1; }
+  if grep -q 'XAGA-PORT: rubens-camera-resource' "$WS/vendor/mediatek/kernel_modules/mtkcam/camsys/mt6895-camera/mtk_cam-raw.c"; then
+    echo "  rubens ISP7 RAW 80/88/104 字节   OK"
+  else
+    echo "  rubens ISP7 RAW 补丁缺失 (scripts/patches/54)"
+    fail=1
+  fi
   echo "== Kconfig 钩子"
   grep -q 'KCONFIG_EXT_PREFIX' "$KERNEL/Kconfig" && echo "  内核 Kconfig 已挂载 Kconfig.ext   OK" || { echo "  内核 Kconfig 未挂载              FAIL"; fail=1; }
   grep -q 'XAGA-PORT' "$KERNEL/Makefile" && echo "  警告: 内核 Makefile 仍残留 builtin 钩子" || true
