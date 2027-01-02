@@ -1,0 +1,352 @@
+diff --git a/vendor/mediatek/kernel_modules/mtkcam/camsys/mt6895-camera/mtk_cam-raw.c b/vendor/mediatek/kernel_modules/mtkcam/camsys/mt6895-camera/mtk_cam-raw.c
+index ded44e8040..b82c66534a 100644
+--- a/vendor/mediatek/kernel_modules/mtkcam/camsys/mt6895-camera/mtk_cam-raw.c
++++ b/vendor/mediatek/kernel_modules/mtkcam/camsys/mt6895-camera/mtk_cam-raw.c
+@@ -229,9 +229,132 @@ static bool mtk_raw_resource_calc(struct mtk_cam_device *cam,
+ 				  s64 pixel_rate, int res_plan,
+ 				  int in_w, int in_h, int *out_w, int *out_h);
+ 
++/*
++ * XAGA-PORT: rubens-camera-resource
++ * ISP7 keeps the format pointer but replaces status at offset 72 with
++ * hw_mode. The 104-byte layout carries the format inline instead.
++ */
++struct mtk_raw_res_88 {
++	struct v4l2_mbus_framefmt *sink_fmt;
++	struct mtk_cam_resource_sensor sensor;
++	struct mtk_cam_resource_raw raw;
++	s64 hw_mode;
++	u8 reserved[8];
++};
++
++struct mtk_raw_res_104 {
++	u32 width;
++	u32 height;
++	u32 code;
++	struct v4l2_fract interval;
++	u32 hblank;
++	u32 vblank;
++	u32 pad;
++	u64 pixel_rate;
++	u64 cust_pixel_rate;
++	u64 driver_buffered_pixel_rate;
++	struct mtk_cam_resource_raw raw;
++	s64 hw_mode;
++	u8 reserved[16];
++};
++
++static_assert(sizeof(struct mtk_cam_resource) == 80);
++static_assert(offsetof(struct mtk_cam_resource, status) == 72);
++static_assert(sizeof(struct mtk_raw_res_88) == 88);
++static_assert(offsetof(struct mtk_raw_res_88, hw_mode) == 72);
++static_assert(sizeof(struct mtk_raw_res_104) == 104);
++static_assert(offsetof(struct mtk_raw_res_104, pixel_rate) == 32);
++static_assert(offsetof(struct mtk_raw_res_104, raw) == 56);
++static_assert(offsetof(struct mtk_raw_res_104, hw_mode) == 80);
++
++static int mtk_raw_res_decode(const void *data, u32 size, struct mtk_cam_resource *res,
++			      struct v4l2_mbus_framefmt *fmt, s64 *hw_mode)
++{
++	const struct mtk_raw_res_88 *r88 = data;
++	const struct mtk_raw_res_104 *r104 = data;
++
++	switch (size) {
++	case sizeof(*res):
++		*res = *(const struct mtk_cam_resource *)data;
++		return 0;
++	case sizeof(*r88):
++		res->sink_fmt = r88->sink_fmt;
++		res->sensor_res = r88->sensor;
++		res->raw_res = r88->raw;
++		*hw_mode = r88->hw_mode;
++		return 0;
++	case sizeof(*r104):
++		fmt->width = r104->width;
++		fmt->height = r104->height;
++		fmt->code = r104->code;
++		res->sensor_res.interval = r104->interval;
++		res->sensor_res.hblank = r104->hblank;
++		res->sensor_res.vblank = r104->vblank;
++		res->sensor_res.pixel_rate = r104->pixel_rate;
++		res->sensor_res.cust_pixel_rate = r104->cust_pixel_rate;
++		res->sensor_res.driver_buffered_pixel_rate = r104->driver_buffered_pixel_rate;
++		res->raw_res = r104->raw;
++		*hw_mode = r104->hw_mode;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++/* TRY/SET update only negotiation fields. Keep user pointers and padding intact. */
++static int mtk_raw_res_update(void *data, u32 size, const struct mtk_cam_resource *res)
++{
++	struct mtk_cam_resource *r80 = data;
++	struct mtk_raw_res_88 *r88 = data;
++	struct mtk_raw_res_104 *r104 = data;
++
++	switch (size) {
++	case sizeof(*r80):
++		r80->sensor_res = res->sensor_res;
++		r80->raw_res = res->raw_res;
++		return 0;
++	case sizeof(*r88):
++		r88->sensor = res->sensor_res;
++		r88->raw = res->raw_res;
++		return 0;
++	case sizeof(*r104):
++		r104->interval = res->sensor_res.interval;
++		r104->hblank = res->sensor_res.hblank;
++		r104->vblank = res->sensor_res.vblank;
++		r104->pixel_rate = res->sensor_res.pixel_rate;
++		r104->cust_pixel_rate = res->sensor_res.cust_pixel_rate;
++		r104->driver_buffered_pixel_rate = res->sensor_res.driver_buffered_pixel_rate;
++		r104->raw = res->raw_res;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++static int mtk_raw_res_get(struct v4l2_ctrl *ctrl, struct mtk_raw_pipeline *pipe)
++{
++	struct mtk_raw_res_104 *r104 = ctrl->p_new.p;
++	struct mtk_raw_res_88 *r88 = ctrl->p_new.p;
++
++	/* A dynamic control starts with one element until the first SET. */
++	if (ctrl->elems == 1)
++		return -ENODATA;
++
++	/* GET supplies no input payload. Never reuse a pointer from a prior SET. */
++	memset(ctrl->p_new.p, 0, ctrl->elems);
++	if (ctrl->elems == sizeof(*r104)) {
++		r104->width = pipe->res_config.sink_fmt.width;
++		r104->height = pipe->res_config.sink_fmt.height;
++		r104->code = pipe->res_config.sink_fmt.code;
++		r104->hw_mode = pipe->hw_mode;
++	} else if (ctrl->elems == sizeof(*r88)) {
++		r88->hw_mode = pipe->hw_mode;
++	}
++	return mtk_raw_res_update(ctrl->p_new.p, ctrl->elems, &pipe->user_res);
++}
++
+ static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
+ {
+-	struct mtk_cam_resource *user_res;
+ 	struct mtk_raw_pipeline *pipeline;
+ 	struct device *dev;
+ 	int ret = 0;
+@@ -240,12 +363,7 @@ static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
+ 	dev = pipeline->raw->devs[pipeline->id];
+ 
+ 	if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC) {
+-		user_res = (struct mtk_cam_resource *)ctrl->p_new.p;
+-		user_res->sensor_res = pipeline->user_res.sensor_res;
+-		user_res->raw_res = pipeline->user_res.raw_res;
+-		if (user_res->sink_fmt)
+-			ret = mtk_cam_res_copy_fmt_to_user(pipeline, user_res,
+-						     &pipeline->res_config.sink_fmt);
++		return mtk_raw_res_get(ctrl, pipeline);
+ 	} else if (ctrl->id == V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE) {
+ 		ctrl->val = pipeline->sensor_mode_update;
+ 		dev_info(dev,
+@@ -492,12 +610,18 @@ mtk_cam_raw_try_res_ctrl(struct mtk_raw_pipeline *pipeline,
+ 	res_cfg->raw_feature = res_user->raw_res.feature;
+ 	res_cfg->raw_path = res_user->raw_res.path_sel;
+ 
+-	if (res_user->sensor_res.cust_pixel_rate)
++	if (res_user->sensor_res.cust_pixel_rate) {
+ 		prate = res_user->sensor_res.cust_pixel_rate;
+-	else if (mtk_cam_feature_is_pure_m2m(res_cfg->raw_feature))
++	} else if (mtk_cam_feature_is_pure_m2m(res_cfg->raw_feature)) {
++		struct v4l2_fract interval = res_cfg->interval;
++
++		if (!interval.numerator)
++			interval = res_user->sensor_res.interval;
++		if (!interval.numerator)
++			return -EINVAL;
+ 		prate = mtk_cam_calc_pure_m2m_pixelrate(
+-			sink_fmt->width, sink_fmt->height, &res_cfg->interval);
+-	else
++			sink_fmt->width, sink_fmt->height, &interval);
++	} else {
+ 		prate = mtk_cam_seninf_calc_pixelrate
+ 					(pipeline->raw->cam_dev, sink_fmt->width,
+ 					 sink_fmt->height,
+@@ -506,6 +630,7 @@ mtk_cam_raw_try_res_ctrl(struct mtk_raw_pipeline *pipeline,
+ 					 res_user->sensor_res.interval.denominator,
+ 					 res_user->sensor_res.interval.numerator,
+ 					 res_user->sensor_res.pixel_rate);
++	}
+ 	/*worst case throughput prepare for stagger dynamic switch exposure num*/
+ 	if (mtk_cam_feature_is_stagger(res_cfg->raw_feature)) {
+ 		if (mtk_cam_feature_is_2_exposure(res_cfg->raw_feature)) {
+@@ -576,45 +701,65 @@ mtk_cam_raw_try_res_ctrl(struct mtk_raw_pipeline *pipeline,
+ 
+ }
+ 
+-static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
++static int mtk_cam_raw_res_ctrl(struct v4l2_ctrl *ctrl, bool set)
+ {
+-	struct mtk_raw_pipeline *pipeline;
+-	struct mtk_cam_resource *res_user;
+-	struct v4l2_mbus_framefmt sink_fmt;
+-	struct device *dev;
+-	int ret = 0;
++	struct mtk_raw_pipeline *pipe = mtk_cam_ctrl_handler_to_raw_pipeline(ctrl->handler);
++	struct mtk_cam_resource_config try_cfg = {};
++	struct mtk_cam_resource_config *cfg = set ? &pipe->res_config : &try_cfg;
++	struct v4l2_mbus_framefmt fmt = {};
++	struct mtk_cam_resource res = {};
++	u32 size = ctrl->new_elems;
++	s64 hw_mode = 0;
++	int ret;
+ 
+-	pipeline = mtk_cam_ctrl_handler_to_raw_pipeline(ctrl->handler);
+-	dev = pipeline->raw->devs[pipeline->id];
+-	res_user = (struct mtk_cam_resource *)ctrl->p_new.p;
+-
+-	ret = mtk_cam_raw_res_store(pipeline, res_user);
+-	pipeline->user_res = *res_user;
+-	if (media_entity_is_streaming(&pipeline->subdev.entity)) {
+-		/* If the pipeline is streaming, pending the change */
+-		dev_dbg(dev, "%s:pipe(%d): pending res calc has not been supported except bin\n",
+-			__func__, pipeline->id);
++	ret = mtk_raw_res_decode(ctrl->p_new.p, size, &res, &fmt, &hw_mode);
++	if (ret)
+ 		return ret;
+-	}
+ 
+-	dev_dbg(dev,
+-		"%s:pipe(%d):streaming(%d), feature_pending(0x%llx), raw_res.feature(0x%llx), feature_active(0x%llx)\n",
+-		__func__, pipeline->id, media_entity_is_streaming(&pipeline->subdev.entity),
+-		pipeline->feature_pending, pipeline->user_res.raw_res.feature,
+-		pipeline->feature_active);
+-
+-	ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user, &sink_fmt);
++	ret = mtk_cam_raw_res_store(pipe, &res);
+ 	if (ret)
+ 		return ret;
+ 
+-	pipeline->res_config.sink_fmt = sink_fmt;
+-	ret = mtk_cam_raw_try_res_ctrl(pipeline, res_user,
+-				       &pipeline->res_config, &sink_fmt);
++	/* While streaming, only queue the adjusted resource for a later switch. */
++	if (set && media_entity_is_streaming(&pipe->subdev.entity))
++		goto done;
+ 
+-	if (ret)
+-		return -EINVAL;
++	if (size == sizeof(struct mtk_raw_res_104))
++		ret = fmt.width && fmt.height ? 0 : -EINVAL;
++	else
++		ret = mtk_cam_res_copy_fmt_from_user(pipe, &res, &fmt);
++	if (ret) {
++		/* Request-based TRY may only ask for the adjusted defaults. */
++		if (set)
++			return ret;
++		return mtk_raw_res_update(ctrl->p_new.p, size, &res);
++	}
+ 
+-	return ret;
++	if (res.raw_res.strategy == 0xffff)
++		res.raw_res.strategy = RESOURCE_STRATEGY_QRP;
++	if (res.raw_res.strategy >= RESOURCE_STRATEGY_NUMBER)
++		return -EINVAL;
++	if (!set)
++		cfg->interval = res.sensor_res.interval;
++	ret = mtk_cam_raw_try_res_ctrl(pipe, &res, cfg, &fmt);
++	if (ret)
++		return ret;
++	if (set)
++		cfg->sink_fmt = fmt;
++
++done:
++	if (set) {
++		if (size != sizeof(res))
++			pipe->hw_mode = hw_mode;
++		res.sink_fmt = NULL;
++		pipe->user_res = res;
++		/*
++		 * V4L2 does not cache volatile controls. Publish only the
++		 * negotiated length for GET while holding the handler lock.
++		 */
++		ctrl->elems = size;
++	}
++	return mtk_raw_res_update(ctrl->p_new.p, size, &res);
+ }
+ 
+ static int mtk_raw_set_res_ctrl(struct device *dev, struct v4l2_ctrl *ctrl,
+@@ -685,8 +830,6 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct device *dev;
+ 	struct mtk_raw_pipeline *pipeline;
+-	struct mtk_cam_resource *res_user;
+-	struct mtk_cam_resource_config res_cfg;
+ 	int ret = 0;
+ 
+ 	pipeline = mtk_cam_ctrl_handler_to_raw_pipeline(ctrl->handler);
+@@ -694,36 +837,7 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
+ 
+ 	switch (ctrl->id) {
+ 	case V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC:
+-		res_user = (struct mtk_cam_resource *)ctrl->p_new.p;
+-		ret = mtk_cam_raw_res_store(pipeline, res_user);
+-		if (ret)
+-			break;
+-
+-		ret = mtk_cam_res_copy_fmt_from_user(pipeline, res_user,
+-						     &res_cfg.sink_fmt);
+-		if (ret) {
+-			ret = 0;
+-			/* only corret the user's input, it may be request-based try and set fmt */
+-			dev_dbg(dev, "%s:pipe(%d): no sink_fmt from user, not calc res\n",
+-				__func__, pipeline->id);
+-			break;
+-		}
+-
+-		dev_dbg(dev, "%s:pipe(%d): res ctrl start\n", __func__,
+-			pipeline->id);
+-		ret = mtk_cam_raw_try_res_ctrl(pipeline, res_user, &res_cfg,
+-					       &res_cfg.sink_fmt);
+-		if (ret)
+-			break;
+-
+-		dev_dbg(dev,
+-				"%s:pipe(%d):streaming(%d), feature_pending(0x%llx), feature_active(0x%llx)\n",
+-				__func__, pipeline->id, media_entity_is_streaming(&pipeline->subdev.entity),
+-				pipeline->feature_pending, pipeline->feature_active);
+-
+-		dev_dbg(dev, "%s:pipe(%d): res ctrl end\n", __func__,
+-			pipeline->id);
+-			break;
++		return mtk_cam_raw_res_ctrl(ctrl, false);
+ 	case V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE:
+ 		dev_info(dev,
+ 			 "%s:pipe(%d): skip V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE: %d\n",
+@@ -765,7 +879,7 @@ static int mtk_raw_set_ctrl(struct v4l2_ctrl *ctrl)
+ 		 * It also updates V4L2_CID_MTK_CAM_FEATURE and
+ 		 * V4L2_CID_MTK_CAM_RAW_PATH_SELECT to device
+ 		 */
+-		ret = mtk_cam_raw_set_res_ctrl(ctrl);
++		ret = mtk_cam_raw_res_ctrl(ctrl, true);
+ 		break;
+ 	case V4L2_CID_MTK_CAM_RAW_RESOURCE_UPDATE:
+ 		/**
+@@ -1126,11 +1240,12 @@ static struct v4l2_ctrl_config cfg_res_ctrl = {
+ 	.ops = &cam_ctrl_ops,
+ 	.id = V4L2_CID_MTK_CAM_RAW_RESOURCE_CALC,
+ 	.name = "resource ctrl",
+-	.type = V4L2_CTRL_COMPOUND_TYPES, /* V4L2_CTRL_TYPE_U32,*/
+-	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE,
+-	.max = 0xffffffff,
++	/* Byte elements prevent V4L2 from rounding malformed lengths down. */
++	.type = V4L2_CTRL_TYPE_U8,
++	.flags = V4L2_CTRL_FLAG_EXECUTE_ON_WRITE | V4L2_CTRL_FLAG_DYNAMIC_ARRAY,
++	.max = 0xff,
+ 	.step = 1,
+-	.dims = {sizeof(struct mtk_cam_resource)},
++	.dims = {sizeof(struct mtk_raw_res_104)},
+ };
+ 
+ static struct v4l2_ctrl_config cfg_res_update = {
