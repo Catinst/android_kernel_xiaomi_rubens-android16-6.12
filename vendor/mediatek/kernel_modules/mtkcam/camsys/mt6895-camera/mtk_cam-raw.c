@@ -277,6 +277,41 @@ struct mtk_cam_resource_v2 {
 	struct mtk_cam_resource_raw_v2 raw_res;
 };
 
+/*
+ * XAGA-PORT: rubens-camera-resource. ISP7 keeps the format pointer and adds a 64-bit
+ * hw_mode where the 80-byte ABI has status. Do not alias the two tails.
+ * Leave the final eight bytes owned by the caller.
+ */
+struct mtk_cam_resource_rubens {
+	struct v4l2_mbus_framefmt *sink_fmt;
+	struct mtk_cam_resource_sensor sensor_res;
+	struct mtk_cam_resource_raw raw_res;
+	__s64 hw_mode;
+	__u8 tail[8];
+};
+
+static_assert(sizeof(struct mtk_cam_resource_rubens) == 88);
+static_assert(offsetof(struct mtk_cam_resource_rubens, sensor_res) == 8);
+static_assert(offsetof(struct mtk_cam_resource_rubens, raw_res) == 48);
+static_assert(offsetof(struct mtk_cam_resource_rubens, hw_mode) == 72);
+
+static void rubens_res_to_v1(const struct mtk_cam_resource_rubens *src,
+			     struct mtk_cam_resource *dst)
+{
+	*dst = (struct mtk_cam_resource) {
+		.sink_fmt = src->sink_fmt,
+		.sensor_res = src->sensor_res,
+		.raw_res = src->raw_res,
+	};
+}
+
+static void rubens_res_update(struct mtk_cam_resource_rubens *dst,
+			      const struct mtk_cam_resource *src)
+{
+	dst->sensor_res = src->sensor_res;
+	dst->raw_res = src->raw_res;
+}
+
 static inline void mtk_cam_res_v2_to_v1(const struct mtk_cam_resource_v2 *v2,
 					struct mtk_cam_resource *v1,
 					struct v4l2_mbus_framefmt *sink_fmt)
@@ -353,6 +388,11 @@ static int mtk_raw_get_ctrl(struct v4l2_ctrl *ctrl)
 					     &pipeline->res_config.sink_fmt,
 					     res_v2);
 			res_v2->raw_res.hw_mode = pipeline->hw_mode;
+		} else if (ctrl->elems == sizeof_u32(struct mtk_cam_resource_rubens)) {
+			struct mtk_cam_resource_rubens *res = ctrl->p_new.p;
+
+			rubens_res_update(res, &pipeline->user_res);
+			res->hw_mode = pipeline->hw_mode;
 		} else if (ctrl->elems == sizeof_u32(struct mtk_cam_resource)) {
 			user_res = (struct mtk_cam_resource *)ctrl->p_new.p;
 			user_res->sensor_res = pipeline->user_res.sensor_res;
@@ -697,6 +737,7 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 	struct mtk_cam_resource *res_user;
 	struct mtk_cam_resource res_v1;
 	struct mtk_cam_resource_v2 *res_v2 = NULL;
+	struct mtk_cam_resource_rubens *rubens = NULL;
 	struct v4l2_mbus_framefmt sink_fmt;
 	struct device *dev;
 	int ret = 0;
@@ -710,6 +751,14 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 		mtk_cam_res_v2_to_v1(res_v2, &res_v1, &sink_fmt);
 		pipeline->hw_mode = res_v2->raw_res.hw_mode;
 		res_user = &res_v1;
+	} else if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource_rubens)) {
+		if (pipeline->id < RAW_PIPELINE_NUM)
+			s_raw_is_v2_res[pipeline->id] = false;
+		rubens = ctrl->p_new.p;
+		rubens_res_to_v1(rubens, &res_v1);
+		pipeline->hw_mode = rubens->hw_mode;
+		res_user = &res_v1;
+		dev_info_once(dev, "rubens: 88-byte RAW resource control accepted\n");
 	} else if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource)) {
 		if (pipeline->id < RAW_PIPELINE_NUM)
 			s_raw_is_v2_res[pipeline->id] = false;
@@ -728,6 +777,8 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 			mtk_cam_res_v1_to_v2(res_user, &sink_fmt, res_v2);
 			res_v2->raw_res.hw_mode = pipeline->hw_mode;
 		}
+		if (rubens)
+			rubens_res_update(rubens, res_user);
 		return ret;
 	}
 
@@ -755,6 +806,8 @@ static int mtk_cam_raw_set_res_ctrl(struct v4l2_ctrl *ctrl)
 		mtk_cam_res_v1_to_v2(res_user, &sink_fmt, res_v2);
 		res_v2->raw_res.hw_mode = pipeline->hw_mode;
 	}
+	if (rubens)
+		rubens_res_update(rubens, res_user);
 
 	return ret;
 }
@@ -841,6 +894,7 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 	{
 		struct mtk_cam_resource res_v1;
 		struct mtk_cam_resource_v2 *res_v2 = NULL;
+		struct mtk_cam_resource_rubens *rubens = NULL;
 
 		if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource_v2)) {
 			if (pipeline->id < RAW_PIPELINE_NUM)
@@ -848,6 +902,13 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 			res_v2 = (struct mtk_cam_resource_v2 *)ctrl->p_new.p;
 			mtk_cam_res_v2_to_v1(res_v2, &res_v1, &res_cfg.sink_fmt);
 			res_user = &res_v1;
+		} else if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource_rubens)) {
+			if (pipeline->id < RAW_PIPELINE_NUM)
+				s_raw_is_v2_res[pipeline->id] = false;
+			rubens = ctrl->p_new.p;
+			rubens_res_to_v1(rubens, &res_v1);
+			res_user = &res_v1;
+			res_cfg.interval = res_v1.sensor_res.interval;
 		} else if (ctrl->new_elems == sizeof_u32(struct mtk_cam_resource)) {
 			if (pipeline->id < RAW_PIPELINE_NUM)
 				s_raw_is_v2_res[pipeline->id] = false;
@@ -871,6 +932,8 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 							     &res_cfg.sink_fmt);
 			if (ret) {
 				ret = 0;
+				if (rubens)
+					rubens_res_update(rubens, res_user);
 				/* only corret the user's input, it may be request-based try and set fmt */
 				dev_dbg(dev, "%s:pipe(%d): no sink_fmt from user, not calc res\n",
 					__func__, pipeline->id);
@@ -886,6 +949,8 @@ static int mtk_raw_try_ctrl(struct v4l2_ctrl *ctrl)
 			break;
 		if (res_v2)
 			mtk_cam_res_v1_to_v2(res_user, &res_cfg.sink_fmt, res_v2);
+		if (rubens)
+			rubens_res_update(rubens, res_user);
 	}
 
 		dev_dbg(dev,
