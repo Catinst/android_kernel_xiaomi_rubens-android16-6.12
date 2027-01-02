@@ -95,9 +95,9 @@ android_kernel_xiaomi_rubens-android16-6.12/
 
 ### 打包与刷机硬规范（必读）
 
-1. **锁死黄金加载顺位**：打包 `vendor_boot` 时**必须**使用 [`kernel/rubens/modules-load-normal.txt`](kernel/rubens/modules-load-normal.txt) 覆写 `modules.load` 与 `modules.load.recovery`（确保 `mtk_wdt.ko` 居第 `#1` 位、`mtk-scpsys-mt6895.ko` 第 `#13` 位、`mtk-cmdq-drv-ext.ko` 第 `#55` 位），切勿直接使用按字母/拓扑重排后的 `stage1` 清单。
+1. **分别打包两份加载清单。** 将 [正常启动清单](kernel/rubens/modules-load-normal.txt) 原样放到 `lib/modules/modules.load`，将 [Recovery 清单](kernel/rubens/modules-load-recovery.txt) 放到 `lib/modules/modules.load.recovery`。保留全部 311 个模块。Recovery 只显式加载其中 168 个，依赖可能带入额外模块。两份清单中 `mtk_wdt.ko`、`mtk-scpsys-mt6895.ko`、`mtk-cmdq-drv-ext.ko` 分别排在第 1、13、55 位。不要用审计工具生成的排序覆盖它们。
 2. **保留原厂 `dtbo` 与 `lk`**：日常刷入无需改动原厂 `dtbo_a` / `lk_a`。
-3. **6.12 刷机红线**：**严禁在 6.12 内核状态下执行 `adb/fastboot reboot fastboot` 或进入 Recovery**（会写 `misc` 触发 Recovery 重启循环）。刷写 `vendor_dlkm` 必须在 **5.10 的 `fastbootd`** 中按三步执行（`delete-logical-partition` → `create-logical-partition 0` → `flash`），再切回 Bootloader 刷入 6.12 `boot` 与 `vendor_boot`。
+3. **Recovery 与 fastbootd 的验证范围。** 一台运行 HyperOS 4 Patch1 和 Aurora R2 的 K50 使用 168 项清单后，能进入 Recovery 主菜单、用音量键移动选项并正常重启回 Android。fastbootd 也能查询逻辑分区并正常退出。未验证刷写、OTA 或数据解密。旧镜像若两种模式共用正常启动清单，仍有循环重启风险。菜单停留时 `misc` 中仍有 `boot-recovery` 请求，请从菜单正常退出。刷写 `vendor_dlkm` 仍在 5.10 fastbootd 中按 `delete-logical-partition` → `create-logical-partition 0` → `flash` 的顺序操作，然后回到 Bootloader 刷入 6.12 的 `boot` 和 `vendor_boot`。
 
 ---
 
