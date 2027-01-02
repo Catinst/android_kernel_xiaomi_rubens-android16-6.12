@@ -22,6 +22,17 @@
 > 04–07 目前只有约定编号与主题，文件由对应负责同事新增；编号与文件名请保持一致，
 > 这样交叉引用（README、CONTRIBUTING、其它文档）不会失效。
 
+## rubens 相机兼容性
+
+rubens 的 OS2.0.3.0.ULNCNXM 相机 HAL 在试算和设置 RAW 资源时使用 88 字节布局。
+它在偏移 72 处传入 64 位 `hw_mode`，旧版 80 字节布局在此处存放 `status`。
+驱动按控件长度选择布局，保留调用方的格式指针和末尾 8 字节。
+
+重新导入厂商源码后，可运行 [补丁 54](../scripts/patches/54-rubens-camera-resource.sh)。
+在仓库根目录运行 `python3 kernel/xaga/tests/test-rubens-camera-resource.py`，
+检查三种布局和字段转换。真机验证时切换主摄、前摄和超广角，再退出重开相机，
+确认预览持续出帧且 `MTK_CAM_RAW_RESOURCE_CALC` 不再返回 `EINVAL`。
+
 ## 阅读顺序建议
 
 **第一次接触这个项目（想跑起来）**
