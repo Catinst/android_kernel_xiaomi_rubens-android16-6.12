@@ -6,7 +6,6 @@ on:
       source_run_id:
         description: "Run ID of build-rubens-full.yml containing rubens-6.12.58-milestone1-full"
         required: true
-        default: "47605975422"
         type: string
       driver_override_run_id:
         description: "Optional Run ID of build-gki.yml (gki-6.12.58-rubens-drivers) to override panel/touch .ko"
@@ -61,28 +60,34 @@ jobs:
           ls -la out/m1
           echo "Total .ko: $(find out/m1/modules -name '*.ko' | wc -l)"
 
-      - name: Filter load lists, stage vendor_boot (depmod), audit Stage-1 & build EROFS vendor_dlkm.img
+      - name: Stage vendor_boot, audit normal and Recovery modules, and build vendor_dlkm.img
         run: |
           set -euo pipefail
           mkdir -p out/staged
 
-          python3 -c '
-          import sys
-          from pathlib import Path
-          pool = {p.name for p in Path(sys.argv[1]).glob("*.ko")}
-          for src, dst, label in [
-              (sys.argv[2], sys.argv[4], "Normal"),
-              (sys.argv[3], sys.argv[5], "Recovery"),
-          ]:
-              lines = [l.strip() for l in Path(src).read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
-              kept = [l for l in lines if l in pool]
-              dropped = [l for l in lines if l not in pool]
-              Path(dst).write_text("\n".join(kept) + "\n")
-              print(f"{label} load list: {len(kept)} kept, {len(dropped)} dropped ({dropped})")
-          ' out/m1/modules kernel/rubens/modules-load-normal.txt kernel/rubens/modules-load-normal.txt \
-            out/staged/modules.load out/staged/modules.load.recovery
+          cp kernel/rubens/modules-load-normal.txt out/staged/modules.load
+          cp kernel/rubens/modules-load-recovery.txt out/staged/modules.load.recovery
 
-          ls -la out/staged/
+          # Keep the tested order. Missing drivers must fail staging, not disappear silently.
+          python3 - <<'PY'
+          from pathlib import Path
+
+          pool = {p.name for p in Path("out/m1/modules").glob("*.ko")}
+          normal = Path("out/staged/modules.load").read_text().splitlines()
+          recovery = Path("out/staged/modules.load.recovery").read_text().splitlines()
+          for label, names in [("normal", normal), ("recovery", recovery)]:
+              missing = set(names) - pool
+              if missing:
+                  raise SystemExit(f"{label}: missing modules {sorted(missing)}")
+              if len(names) != len(set(names)):
+                  raise SystemExit(f"{label}: duplicate modules")
+              for pos, driver in [(1, "mtk_wdt.ko"), (13, "mtk-scpsys-mt6895.ko"), (55, "mtk-cmdq-drv-ext.ko")]:
+                  if len(names) < pos or names[pos - 1] != driver:
+                      raise SystemExit(f"{label}: expected {driver} at position {pos}")
+          selected = set(recovery)
+          if recovery == normal or recovery != [m for m in normal if m in selected]:
+              raise SystemExit("Recovery must be a strict subset in normal boot order")
+          PY
 
           export PATH="/usr/lib/llvm-18/bin:$PATH"
           command -v llvm-nm || sudo ln -sfn "$(command -v llvm-nm-18 || command -v nm)" /usr/local/bin/llvm-nm
@@ -95,7 +100,7 @@ jobs:
           mkdir -p "$S1_MODS"
           while IFS= read -r m; do
             [ -n "$m" ] && cp -f "out/m1/modules/$m" "$S1_MODS/$m"
-          done < <(sort -u out/staged/modules.load out/staged/modules.load.recovery)
+          done < out/staged/modules.load
 
           echo "Copied to S1_MODS: $(find "$S1_MODS" -name '*.ko' | wc -l) .ko files"
           /usr/sbin/depmod -b "$S1_ROOT" "$KREL"
@@ -111,27 +116,25 @@ jobs:
           echo "vendor_boot stage-1 .ko count: $(find "$VB_MODS" -name '*.ko' | wc -l)"
           du -sh "$VB_MODS"
 
-          echo "=== [1/3] Strict audit: Stage-1 vendor_boot (normal load order) ==="
-          python3 kernel/xaga/scripts/audit-modules.py \
-            "$VB_MODS" out/m1/Module.symvers \
-            --load-order "$VB_MODS/modules.load" \
-            --report out/staged/audit-stage1.json \
-            2>&1 | tee out/staged/audit-stage1.txt || true
+          # --load-order writes a generated order. Audit each selected set by input manifest instead.
+          audit_list() {
+            local list="$1" report="$2"
+            awk -v dir="$VB_MODS/" '{print dir $0}' "$VB_MODS/$list" > "$report.manifest"
+            python3 kernel/xaga/scripts/audit-modules.py \
+              "$VB_MODS" out/m1/Module.symvers --manifest "$report.manifest" \
+              --report "$report.json" 2>&1 | tee "$report.txt"
+          }
+          audit_list modules.load out/staged/audit-stage1
+          audit_list modules.load.recovery out/staged/audit-recovery
 
-          echo "=== [2/3] Strict audit: Stage-1 vendor_boot (recovery load order) ==="
-          python3 kernel/xaga/scripts/audit-modules.py \
-            "$VB_MODS" out/m1/Module.symvers \
-            --load-order "$VB_MODS/modules.load.recovery" \
-            --report out/staged/audit-recovery.json \
-            2>&1 | tee out/staged/audit-recovery.txt || true
-
-          echo "=== [3/3] Strict audit: Full 454-module pool (reference) ==="
+          echo "=== Full module pool (reference only) ==="
           python3 kernel/xaga/scripts/audit-modules.py \
             out/m1/modules out/m1/Module.symvers \
-            --load-order out/staged/modules.load \
             --report out/staged/audit-normal.json \
             2>&1 | tee out/staged/audit-normal.txt || true
 
+          cmp kernel/rubens/modules-load-normal.txt "$VB_MODS/modules.load"
+          cmp kernel/rubens/modules-load-recovery.txt "$VB_MODS/modules.load.recovery"
           tar -czf out/staged/stage1-vb-modules.tar.gz -C "$VB_MODS" .
 
           VD_ROOT="$PWD/out/staged/vd_root"

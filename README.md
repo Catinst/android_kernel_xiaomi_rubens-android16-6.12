@@ -95,9 +95,9 @@ This repository uses GitHub Actions (`ubuntu-24.04`) with cached LLVM 22.1.8, `p
 
 ### Critical Packaging Rules
 
-1. **Preserve Golden Module Load Order**: When repacking `vendor_boot`, **always** use [`kernel/rubens/modules-load-normal.txt`](kernel/rubens/modules-load-normal.txt) as `modules.load` and `modules.load.recovery` (`mtk_wdt.ko` MUST be `#1`, `mtk-scpsys-mt6895.ko` `#13`, `mtk-cmdq-drv-ext.ko` `#55`). Do not use alphabetically/topologically reordered staging lists directly.
+1. **Package separate load lists.** Copy the [normal list](kernel/rubens/modules-load-normal.txt) to `lib/modules/modules.load` and the [Recovery list](kernel/rubens/modules-load-recovery.txt) to `lib/modules/modules.load.recovery` verbatim. Keep all 311 modules in the ramdisk. Recovery requests 168 of them explicitly and dependencies may load more. Keep `mtk_wdt.ko`, `mtk-scpsys-mt6895.ko` and `mtk-cmdq-drv-ext.ko` at positions 1, 13 and 55 in both lists. Do not overwrite either list with the audit tool’s generated order.
 2. **Preserve Stock `dtbo` & `lk`**: Keep the device's stock `dtbo_a`/`lk_a` untouched unless intentionally testing custom DTBO overlays.
-3. **6.12 Flashing Red Line**: **Never** run `adb reboot fastboot` / `fastboot reboot fastboot` or enter Recovery while booted on 6.12 (triggers recovery bootloop via `misc`). Always flash `vendor_dlkm` inside **5.10 `fastbootd`** (`delete-logical-partition` → `create-logical-partition 0` → `flash`), then switch to bootloader to flash 6.12 `boot` + `vendor_boot`.
+3. **Recovery and fastbootd test scope.** On one K50 running HyperOS 4 Patch1 and Aurora R2 with the 168-entry list, the Recovery menu and volume keys worked, fastbootd answered logical partition queries, and both modes rebooted normally into Android. Flashing, OTA and data decryption remain untested. Older images that use the normal list for both modes still risk a boot loop. Exit through the menu because `misc` still contains `boot-recovery` while the menu is open. For `vendor_dlkm` writes, keep using 5.10 fastbootd (`delete-logical-partition` → `create-logical-partition 0` → `flash`), then return to the bootloader to flash 6.12 `boot` and `vendor_boot`.
 
 ---
 
